@@ -16,7 +16,7 @@ use hidapi::{BusType, HidApi, HidDevice};
 use std::thread;
 use std::time::Duration;
 
-pub use crate::controller::model::{Connection, ControllerStatus, PowerState, Serial};
+pub use crate::controller::model::{Connection, ControllerStatus, Links, PowerState, Serial};
 
 /// DualSense battery-state nibble decoding (upper nibble of the power byte).
 ///
@@ -38,6 +38,7 @@ impl PowerState {
 const USB_POWER_OFFSET: usize = 53;
 const BT_POWER_OFFSET: usize = 54;
 
+const BT_CONTROL_ON: u8 = 0x01;
 const BT_CONTROL_OFF: u8 = 0x02;
 /// Feature-report CRC seeds: Linux hid-playstation uses 0xA3; dualsensectl uses 0x53.
 const FEATURE_CRC32_SEEDS: [u8; 2] = [0xA3, 0x53];
@@ -60,11 +61,16 @@ fn is_known_serial(serial: &str) -> bool {
     is_storable_serial(serial)
 }
 
-/// Collapse the same physical pad enumerated on USB and Bluetooth (prefer USB).
-pub(crate) fn dedupe_statuses(mut statuses: Vec<ControllerStatus>) -> Vec<ControllerStatus> {
+/// Merge the same physical pad enumerated on USB and Bluetooth.
+///
+/// Links are a set (USB + Bluetooth is valid), so union them instead of
+/// discarding the second node. The USB reading wins when both are present
+/// because it is the electrical truth (`Charging`/`Complete`); BT-only pads
+/// keep their `Discharging` reading.
+pub(crate) fn merge_statuses(mut statuses: Vec<ControllerStatus>) -> Vec<ControllerStatus> {
     let mut unique: Vec<ControllerStatus> = Vec::with_capacity(statuses.len());
 
-    for status in statuses.drain(..) {
+    for mut status in statuses.drain(..) {
         if !is_known_serial(status.serial.as_ref()) {
             unique.push(status);
             continue;
@@ -74,8 +80,12 @@ pub(crate) fn dedupe_statuses(mut statuses: Vec<ControllerStatus>) -> Vec<Contro
             .iter_mut()
             .find(|s| is_known_serial(s.serial.as_ref()) && s.serial == status.serial)
         {
-            if status.connection.is_usb() && !existing.connection.is_usb() {
+            let merged = existing.links.union(status.links);
+            if status.links.has_usb() && !existing.links.has_usb() {
+                status.links = merged;
                 *existing = status;
+            } else {
+                existing.links = merged;
             }
         } else {
             unique.push(status);
@@ -88,7 +98,7 @@ pub(crate) fn dedupe_statuses(mut statuses: Vec<ControllerStatus>) -> Vec<Contro
 pub fn dualsense_status(
     index: usize,
     product: impl Into<String>,
-    connection: Connection,
+    links: impl Into<Links>,
     serial: impl Into<Serial>,
     percent: u8,
     state: PowerState,
@@ -97,7 +107,7 @@ pub fn dualsense_status(
         index,
         kind: ControllerKind::DualSense,
         product: product.into(),
-        connection,
+        links: links.into(),
         serial: serial.into(),
         percent,
         state,
@@ -254,18 +264,259 @@ fn request_full_bt_report(device: &HidDevice) -> Result<(), hidapi::HidError> {
     Ok(())
 }
 
-fn build_bt_control_off_report(size: usize, seed: u8) -> Vec<u8> {
+/// Bluetooth-control state accepted by feature report `0x08` (`1 = ON`, `2 = OFF`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BluetoothControl {
+    On,
+    Off,
+}
+
+impl BluetoothControl {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "on" | "1" | "enable" | "enabled" => Some(Self::On),
+            "off" | "0" | "disable" | "disabled" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    fn state_byte(self) -> u8 {
+        match self {
+            Self::On => BT_CONTROL_ON,
+            Self::Off => BT_CONTROL_OFF,
+        }
+    }
+}
+
+/// HID bus for Bluetooth-control diagnostics.
+///
+/// `hidapi::BusType` has no `PartialEq`, so the spike keeps a local mirror for
+/// comparisons and as the result type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Bus {
+    Usb,
+    Bluetooth,
+    Other,
+}
+
+impl Bus {
+    pub fn from_bus_type(bus: BusType) -> Self {
+        match bus {
+            BusType::Usb => Self::Usb,
+            BusType::Bluetooth => Self::Bluetooth,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Usb => "usb",
+            Self::Bluetooth => "bt",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Which HID bus a diagnostic Bluetooth-control report is sent over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlTransport {
+    /// Bluetooth first (leaves the USB input handle untouched), then USB.
+    Auto,
+    Usb,
+    Bluetooth,
+}
+
+impl ControlTransport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Usb => "usb",
+            Self::Bluetooth => "bt",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "auto" | "" => Some(Self::Auto),
+            "usb" => Some(Self::Usb),
+            "bt" | "bluetooth" => Some(Self::Bluetooth),
+            _ => None,
+        }
+    }
+
+    fn buses(self) -> &'static [Bus] {
+        match self {
+            Self::Auto => &[Bus::Bluetooth, Bus::Usb],
+            Self::Usb => &[Bus::Usb],
+            Self::Bluetooth => &[Bus::Bluetooth],
+        }
+    }
+
+    fn rank(self, bus: Bus) -> usize {
+        self.buses()
+            .iter()
+            .position(|candidate| *candidate == bus)
+            .unwrap_or(usize::MAX)
+    }
+}
+
+/// The exact variant that accepted a Bluetooth-control feature report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BluetoothControlSent {
+    pub path: String,
+    pub bus: Bus,
+    pub size: usize,
+    /// CRC seed used; `None` is the USB (no-CRC) variant.
+    pub crc_seed: Option<u8>,
+}
+
+/// Short bus label shared by diagnostics and CLI output.
+pub fn bus_label(bus: BusType) -> &'static str {
+    Bus::from_bus_type(bus).as_str()
+}
+
+fn build_bt_control_report(size: usize, state: u8, crc_seed: Option<u8>) -> Vec<u8> {
     let mut buf = vec![0u8; size];
     buf[0] = BT_CONTROL_FEATURE_REPORT;
-    buf[1] = BT_CONTROL_OFF;
-    // CRC covers everything except the final 4 bytes (same family as output reports).
-    let payload_end = size.saturating_sub(4);
-    let mut data = Vec::with_capacity(payload_end + 1);
-    data.push(seed);
-    data.extend_from_slice(&buf[..payload_end]);
-    let crc = crc32fast::hash(&data);
-    buf[payload_end..].copy_from_slice(&crc.to_le_bytes());
+    buf[1] = state;
+    if let Some(seed) = crc_seed {
+        // CRC covers everything except the final 4 bytes (same family as output reports).
+        let payload_end = size.saturating_sub(4);
+        let mut data = Vec::with_capacity(payload_end + 1);
+        data.push(seed);
+        data.extend_from_slice(&buf[..payload_end]);
+        let crc = crc32fast::hash(&data);
+        buf[payload_end..].copy_from_slice(&crc.to_le_bytes());
+    }
     buf
+}
+
+fn build_bt_control_off_report(size: usize, seed: u8) -> Vec<u8> {
+    build_bt_control_report(size, BT_CONTROL_OFF, Some(seed))
+}
+
+/// Diagnostic: send feature report `0x08` (Bluetooth control ON/OFF) to the
+/// DualSense with `serial` over the requested transport.
+///
+/// The USB variant is the spike: the USB descriptor also exposes report
+/// `0x08`, so a dual-link pad can be told to drop its radio over the cable
+/// without releasing the USB input handle. Windows transport wants report ID
+/// + 47 data bytes, no CRC; BT keeps the existing CRC seeds and size sweep.
+///
+/// Only interfaces whose resolved identity matches `serial` are used. Unlike
+/// power-off, there is no `unknown`-identity fallback: a diagnostic command
+/// must never hit a stranger's pad.
+pub fn set_bluetooth_control(
+    api: &HidApi,
+    serial: &str,
+    control: BluetoothControl,
+    transport: ControlTransport,
+) -> AppResult<BluetoothControlSent> {
+    let target = Serial::normalize(serial);
+    let mut matched: Vec<(String, Bus, HidDevice)> = Vec::new();
+    let mut unknown = 0usize;
+    for info in api.device_list().filter(|d| is_dualsense_device(d)) {
+        let bus = Bus::from_bus_type(info.bus_type());
+        if !transport.buses().contains(&bus) {
+            continue;
+        }
+        let path = info.path().to_string_lossy().into_owned();
+        let device = match info.open_device(api) {
+            Ok(d) => d,
+            Err(err) => {
+                app_log::warn(format!(
+                    "bt-control: open failed bus={} path={path}: {err}",
+                    bus.as_str()
+                ));
+                continue;
+            }
+        };
+        let identity = resolve_device_identity(info, &device);
+        if Serial::normalize(identity.as_str()) == target {
+            matched.push((path, bus, device));
+        } else if !is_known_serial(&identity) {
+            unknown += 1;
+        }
+    }
+    matched.sort_by_key(|(_, bus, _)| transport.rank(*bus));
+
+    if matched.is_empty() {
+        let unknown_note = if unknown > 0 {
+            format!(" ({unknown} interface(s) without a usable serial were ignored)")
+        } else {
+            String::new()
+        };
+        return Err(AppError::Hid(format!(
+            "DualSense {serial} not found (transport={}, control={}){unknown_note}",
+            transport.as_str(),
+            control.as_str()
+        )));
+    }
+
+    let sizes = [
+        BT_CONTROL_FEATURE_SIZE,
+        BT_CONTROL_FEATURE_SIZE_ALT,
+        BT_CONTROL_FEATURE_SIZE_PADDED,
+    ];
+    let mut attempts = 0usize;
+    let mut last_error = None;
+
+    for (path, bus, device) in &matched {
+        let variants: Vec<Option<u8>> = if *bus == Bus::Bluetooth {
+            FEATURE_CRC32_SEEDS.iter().copied().map(Some).collect()
+        } else {
+            vec![None]
+        };
+        for crc_seed in variants {
+            for &size in &sizes {
+                let report = build_bt_control_report(size, control.state_byte(), crc_seed);
+                attempts += 1;
+                let tail = &report[report.len().saturating_sub(4)..];
+                app_log::info(format!(
+                    "bt-control: try {} bus={} path={path} size={size} crc={crc_seed:?} id={:#04x} state={:#04x} tail={tail:02x?}",
+                    control.as_str(),
+                    bus.as_str(),
+                    report[0],
+                    report[1],
+                ));
+                match device.send_feature_report(&report) {
+                    Ok(()) => {
+                        app_log::info(format!(
+                            "bt-control: sent {} over {} size={size} crc={crc_seed:?} path={path}",
+                            control.as_str(),
+                            bus.as_str()
+                        ));
+                        return Ok(BluetoothControlSent {
+                            path: path.clone(),
+                            bus: *bus,
+                            size,
+                            crc_seed,
+                        });
+                    }
+                    Err(err) => {
+                        app_log::warn(format!(
+                            "bt-control: failed over {} size={size} crc={crc_seed:?}: {err}",
+                            bus.as_str()
+                        ));
+                        last_error = Some(err.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    Err(AppError::Hid(format!(
+        "bt-control {} failed after {attempts} attempt(s): {}",
+        control.as_str(),
+        last_error.unwrap_or_else(|| "no attempts".into())
+    )))
 }
 
 /// Power off a DualSense over Bluetooth (feature report 0x08). USB pads are rejected.
@@ -495,34 +746,43 @@ mod tests {
     }
 
     #[test]
-    fn dedupe_prefers_usb_for_same_identity() {
+    fn merge_unions_links_and_prefers_the_usb_reading() {
         let bt = dualsense_status(
             0,
             "DualSense",
             Connection::Bluetooth,
             Serial::from("444648156926"),
             35,
-            PowerState::Charging,
+            PowerState::Discharging,
         );
         let usb = ControllerStatus {
-            connection: Connection::Usb,
+            links: Links::USB,
             percent: 35,
+            state: PowerState::Charging,
             ..bt.clone()
         };
         let other = ControllerStatus {
             serial: "444648164f65".into(),
             percent: 75,
             state: PowerState::Discharging,
-            connection: Connection::Bluetooth,
+            links: Links::BLUETOOTH,
             ..bt.clone()
         };
-        let merged = dedupe_statuses(vec![bt, usb, other]);
+        let merged = merge_statuses(vec![bt.clone(), usb.clone(), other]);
         assert_eq!(merged.len(), 2);
-        let charging = merged
+        let dual = merged
             .iter()
             .find(|s| s.serial.as_ref() == "444648156926")
             .unwrap();
-        assert_eq!(charging.connection, Connection::Usb);
+        assert_eq!(dual.links, Links::BOTH);
+        assert_eq!(dual.state, PowerState::Charging);
+        assert_eq!(dual.percent, 35);
+
+        // Arrival order must not change which reading wins.
+        let merged = merge_statuses(vec![usb, bt]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].links, Links::BOTH);
+        assert_eq!(merged[0].state, PowerState::Charging);
     }
 
     #[test]
@@ -556,5 +816,54 @@ mod tests {
         assert_eq!(alt.len(), BT_CONTROL_FEATURE_SIZE_ALT);
         assert_eq!(alt[0], BT_CONTROL_FEATURE_REPORT);
         assert_eq!(alt[1], BT_CONTROL_OFF);
+    }
+
+    #[test]
+    fn bluetooth_control_parses_state_and_transport() {
+        assert_eq!(BluetoothControl::parse("ON"), Some(BluetoothControl::On));
+        assert_eq!(BluetoothControl::parse("off"), Some(BluetoothControl::Off));
+        assert_eq!(BluetoothControl::parse("toggle"), None);
+        assert_eq!(BluetoothControl::On.state_byte(), BT_CONTROL_ON);
+        assert_eq!(BluetoothControl::Off.state_byte(), BT_CONTROL_OFF);
+
+        assert_eq!(
+            ControlTransport::parse("bt"),
+            Some(ControlTransport::Bluetooth)
+        );
+        assert_eq!(ControlTransport::parse("USB"), Some(ControlTransport::Usb));
+        assert_eq!(
+            ControlTransport::parse("auto"),
+            Some(ControlTransport::Auto)
+        );
+        assert_eq!(ControlTransport::parse("serial"), None);
+        assert_eq!(
+            ControlTransport::Auto.buses(),
+            &[Bus::Bluetooth, Bus::Usb],
+            "auto prefers BT so a live USB handle is untouched"
+        );
+    }
+
+    #[test]
+    fn usb_control_report_is_plain_and_carries_the_state_byte() {
+        let report = build_bt_control_report(BT_CONTROL_FEATURE_SIZE, BT_CONTROL_ON, None);
+        assert_eq!(report.len(), BT_CONTROL_FEATURE_SIZE);
+        assert_eq!(report[0], BT_CONTROL_FEATURE_REPORT);
+        assert_eq!(report[1], BT_CONTROL_ON);
+        assert!(
+            report[2..].iter().all(|&b| b == 0),
+            "USB transport must not carry a CRC"
+        );
+    }
+
+    #[test]
+    fn bt_control_on_still_carries_a_crc_when_requested() {
+        let report = build_bt_control_report(BT_CONTROL_FEATURE_SIZE, BT_CONTROL_ON, Some(0x53));
+        assert_eq!(report[0], BT_CONTROL_FEATURE_REPORT);
+        assert_eq!(report[1], BT_CONTROL_ON);
+        assert!(
+            report[BT_CONTROL_FEATURE_SIZE - 4..]
+                .iter()
+                .any(|&b| b != 0)
+        );
     }
 }

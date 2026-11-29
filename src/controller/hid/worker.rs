@@ -33,7 +33,7 @@ use crate::controller::hid::policy::Policy;
 use crate::controller::hid::poll::{
     self, POLL_LIVE_BATTERY_STALE, PRESENCE_INTERVAL, PRESENCE_INTERVAL_EMPTY,
 };
-use crate::controller::model::{ControllerKind, ControllerStatus, Serial};
+use crate::controller::model::{Connection, ControllerKind, ControllerStatus, Links, Serial};
 use crate::domain::color::{Rgb, SpectrumService};
 use crate::domain::pad::{
     self as launcher_input, InputHub, NavReading, PadAction, PadId, PadInterpreterBank,
@@ -196,6 +196,8 @@ enum HidCmd {
     },
     PowerOff {
         serial: Serial,
+        /// USB is also present: turn the radio off but keep the pad.
+        link_only: bool,
     },
     SetRgb {
         serial: Serial,
@@ -288,6 +290,8 @@ struct DeviceCache {
 struct LivePadStatus {
     product: String,
     reading: battery::BatteryReading,
+    /// Every link proven for this pad (USB + Bluetooth can both be up).
+    links: Links,
     /// Driver family that produced the reading (dispatches status/rumble/power-off).
     kind: ControllerKind,
     /// When the reading was last confirmed (sample or poll read). Drives the
@@ -296,6 +300,38 @@ struct LivePadStatus {
     /// Last non-resting sample (button/stick/dpad/trigger held). Active pads
     /// are never HID-probed; their battery comes from the input stream.
     last_input_at: Option<Instant>,
+}
+
+/// Snapshot tuple used by the incremental poll (product, reading, update
+/// time, last input, family, proven links).
+type LivePadSnapshot = (
+    String,
+    battery::BatteryReading,
+    Instant,
+    Option<Instant>,
+    ControllerKind,
+    Links,
+);
+
+/// Map a HID bus to the single-link connection it carries.
+fn connection_for_bus(bus: BusType) -> Option<Connection> {
+    match bus {
+        BusType::Usb => Some(Connection::Usb),
+        BusType::Bluetooth => Some(Connection::Bluetooth),
+        _ => None,
+    }
+}
+
+/// USB wins when both links exist: replace a cached Bluetooth input handle
+/// as soon as a USB gamepad path for the same serial is enumerated.
+fn should_upgrade_to_usb(held_is_bluetooth: bool, candidate_is_usb: bool) -> bool {
+    held_is_bluetooth && candidate_is_usb
+}
+
+/// True when an enumerated gamepad path belongs to `serial`.
+fn path_matches_serial(cache: &DeviceCache, path: &str, hint: &str, serial: &Serial) -> bool {
+    poll_key_for_hint(hint, cache.resolved_serial_for_path(path)).as_ref() == Some(serial)
+        || Serial::normalize(hint) == *serial
 }
 
 impl DeviceCache {
@@ -649,8 +685,19 @@ impl DeviceCache {
         let mut open_ok: Vec<String> = Vec::new();
         for info in self.api.device_list().filter(|d| driver::is_gamepad(d)) {
             let identity_hint = info.serial_number().filter(|s| !s.is_empty()).unwrap_or("");
-            // Skip open if we already hold this pad (second open often fails exclusive).
+            let is_bluetooth = matches!(info.bus_type(), BusType::Bluetooth);
+            let is_usb = matches!(info.bus_type(), BusType::Usb);
+            // Skip open if we already hold this pad (second open often fails exclusive)
+            // unless the held handle is Bluetooth and this path is USB: the cable must
+            // win for latency and charging state, even when BT opened first.
+            let upgrade = should_upgrade_to_usb(
+                self.devices
+                    .get(&Serial::normalize(identity_hint))
+                    .is_some_and(|open| open.is_bluetooth),
+                is_usb,
+            );
             if !identity_hint.is_empty()
+                && !upgrade
                 && self.devices.contains_key(&Serial::normalize(identity_hint))
             {
                 let path = info.path().to_string_lossy().into_owned();
@@ -707,11 +754,14 @@ impl DeviceCache {
             if let Some(serial) = self.launch_paths.take_serial_for_path(&path, &identity) {
                 self.queue_launch_serial(serial);
             }
-            if self.devices.contains_key(identity.as_str()) {
-                continue;
+            if let Some(held) = self.devices.get(identity.as_str()) {
+                if !should_upgrade_to_usb(held.is_bluetooth, is_usb) {
+                    continue;
+                }
+                crate::controller::hid::diag::diag_info(format!(
+                    "hid-diag: link upgrade serial={identity} bt->usb"
+                ));
             }
-            let is_bluetooth = matches!(info.bus_type(), BusType::Bluetooth);
-            let is_usb = matches!(info.bus_type(), BusType::Usb);
             let kind = driver::find_for_info(info)
                 .map(|d| d.kind())
                 .unwrap_or_default();
@@ -1165,7 +1215,13 @@ impl HidWorkerHandle {
             .iter()
             .filter_map(|(serial, pad)| {
                 driver::find_for_kind(pad.kind).map(|d| {
-                    poll::status_from_reading(d, &pad.product, &pad.reading, serial.clone())
+                    poll::status_from_reading_with_links(
+                        d,
+                        &pad.product,
+                        &pad.reading,
+                        serial.clone(),
+                        pad.links,
+                    )
                 })
             })
             .collect();
@@ -1216,8 +1272,8 @@ impl HidWorkerHandle {
         true
     }
 
-    pub fn power_off(&self, serial: Serial) {
-        let _ = self.tx.send(HidCmd::PowerOff { serial });
+    pub fn power_off(&self, serial: Serial, link_only: bool) {
+        let _ = self.tx.send(HidCmd::PowerOff { serial, link_only });
     }
 
     pub fn set_rgb(&self, serial: Serial, color: Rgb) {
@@ -1383,21 +1439,72 @@ fn remember_live_pad(
     let key = Serial::normalize(serial);
     let now = Instant::now();
     if let Ok(mut guard) = live_pads.lock() {
-        let last_input_at = if input_active {
-            Some(now)
-        } else {
-            guard.get(&key).and_then(|pad| pad.last_input_at)
+        let (last_input_at, links, reading, updated_at) = {
+            let existing = guard.get(&key);
+            let last_input_at = if input_active {
+                Some(now)
+            } else {
+                existing.and_then(|pad| pad.last_input_at)
+            };
+            let links = existing
+                .map(|pad| pad.links)
+                .unwrap_or_default()
+                .with(reading.connection);
+            // USB is the electrical truth. A BT read (e.g. the second path in
+            // a cold poll) must not overwrite a charging USB reading, and must
+            // not freshen its timestamp either.
+            let (reading, updated_at) = match existing {
+                Some(pad)
+                    if pad.reading.connection == Connection::Usb
+                        && reading.connection != Connection::Usb =>
+                {
+                    (pad.reading.clone(), pad.updated_at)
+                }
+                _ => (reading, now),
+            };
+            (last_input_at, links, reading, updated_at)
         };
         guard.insert(
             key,
             LivePadStatus {
                 product,
                 reading,
+                links,
                 kind,
-                updated_at: now,
+                updated_at,
                 last_input_at,
             },
         );
+    }
+}
+
+/// Union one proven link without replacing the battery reading. Used when the
+/// poll reads the non-input link (a dual-link pad keeps the USB reading).
+fn remember_link_proof(
+    live_pads: &Mutex<HashMap<Serial, LivePadStatus>>,
+    serial: &str,
+    link: Connection,
+) {
+    let key = Serial::normalize(serial);
+    if let Ok(mut guard) = live_pads.lock()
+        && let Some(pad) = guard.get_mut(&key)
+    {
+        pad.links = pad.links.with(link);
+    }
+}
+
+/// Drop one link after a failed cold probe or an intentional Bluetooth off,
+/// unless it is the link currently feeding samples (the caller decides which).
+fn forget_link_proof(
+    live_pads: &Mutex<HashMap<Serial, LivePadStatus>>,
+    serial: &str,
+    link: Connection,
+) {
+    let key = Serial::normalize(serial);
+    if let Ok(mut guard) = live_pads.lock()
+        && let Some(pad) = guard.get_mut(&key)
+    {
+        pad.links = pad.links.without(link);
     }
 }
 
@@ -1974,7 +2081,14 @@ fn expire_rumble(
     *active = still;
 }
 
-/// Run the PowerOff body: stop the target pad's rumble/input, keep siblings, send feature report.
+/// Run the PowerOff body.
+///
+/// Full power-off: stop the target pad's rumble/input, keep siblings, send the
+/// feature report, and publish a cleared snapshot.
+///
+/// `link_only` (USB also present): keep the pad, its USB handle, and its live
+/// status; only send report `0x08` and clear the Bluetooth link. Never publish
+/// `ClearedPowerOff` for this case.
 #[allow(clippy::too_many_arguments)]
 fn execute_power_off(
     serial: &Serial,
@@ -1988,6 +2102,7 @@ fn execute_power_off(
     identifying: &AtomicBool,
     last_noisy_log: &Mutex<Instant>,
     input_hot: bool,
+    link_only: bool,
 ) {
     if session.as_ref().is_some_and(|s| s.serial == *serial) {
         abort_identify(session, cache, identifying);
@@ -1998,34 +2113,48 @@ fn execute_power_off(
         .map(|guard| guard.get(serial).map(|pad| pad.kind))
         .unwrap_or(None);
     stop_rumble_for_serial(rumble, active_rumble, serial.as_ref(), claims);
-    // Exclusive feature-report open needs this pad's input handle released only.
-    cache.drop_serial(serial.as_ref());
-    forget_live_pad(live_pads, serial.as_ref());
-    let remaining = hub
-        .snapshot_mutex()
-        .lock()
-        .map(|g| readings_without_power_off_target(g.readings.clone(), serial.as_ref()))
-        .unwrap_or_default();
-    let kept = remaining.len();
-    crate::controller::hid::diag::diag_info(format!(
-        "hid-diag: power-off drop serial={} kept_live={kept}",
-        serial.as_ref()
-    ));
-    let reason = if remaining.is_empty() {
-        SnapshotReason::ClearedPowerOff
+
+    if link_only {
+        // A BT input handle cannot stay open across the feature report; the
+        // USB node is opened again by the sampler after the radio is gone.
+        if cache
+            .devices
+            .get(serial)
+            .is_some_and(|open| open.is_bluetooth)
+        {
+            cache.drop_serial(serial.as_ref());
+        }
+        log_cmd_begin("BluetoothOff", hub);
     } else {
-        SnapshotReason::SamplePartial
-    };
-    publish_snapshot(
-        hub,
-        remaining,
-        Vec::new(),
-        reason,
-        Some("PowerOff"),
-        last_noisy_log,
-        input_hot,
-    );
-    log_cmd_begin("PowerOff", hub);
+        // Exclusive feature-report open needs this pad's input handle released only.
+        cache.drop_serial(serial.as_ref());
+        forget_live_pad(live_pads, serial.as_ref());
+        let remaining = hub
+            .snapshot_mutex()
+            .lock()
+            .map(|g| readings_without_power_off_target(g.readings.clone(), serial.as_ref()))
+            .unwrap_or_default();
+        let kept = remaining.len();
+        crate::controller::hid::diag::diag_info(format!(
+            "hid-diag: power-off drop serial={} kept_live={kept}",
+            serial.as_ref()
+        ));
+        let reason = if remaining.is_empty() {
+            SnapshotReason::ClearedPowerOff
+        } else {
+            SnapshotReason::SamplePartial
+        };
+        publish_snapshot(
+            hub,
+            remaining,
+            Vec::new(),
+            reason,
+            Some("PowerOff"),
+            last_noisy_log,
+            input_hot,
+        );
+        log_cmd_begin("PowerOff", hub);
+    }
     let started = Instant::now();
     // Dispatch through the pad's driver: a family without power-off support
     // skips the feature report. Unknown serials fall back to the first
@@ -2045,11 +2174,22 @@ fn execute_power_off(
         }
     };
     match result {
+        Ok(()) if link_only => {
+            forget_link_proof(live_pads, serial.as_ref(), Connection::Bluetooth);
+            app_log::info(format!("bluetooth off sent for {serial} (link only)"));
+        }
         Ok(()) => app_log::info(format!("power-off sent for {serial}")),
+        Err(err) if link_only => {
+            app_log::warn(format!("bluetooth off failed for {serial}: {err}"));
+        }
         Err(err) => app_log::warn(format!("power-off failed for {serial}: {err}")),
     }
     log_cmd(
-        "PowerOff",
+        if link_only {
+            "BluetoothOff"
+        } else {
+            "PowerOff"
+        },
         &timing,
         started.elapsed(),
         None,
@@ -2116,10 +2256,28 @@ fn handle_cmd(
             );
             false
         }
-        HidCmd::PowerOff { serial } => {
+        HidCmd::PowerOff { serial, link_only } => {
             // Abort Identify for this pad immediately (going away), even if deferred.
             if session.as_ref().is_some_and(|s| s.serial == serial) {
                 abort_identify(session, cache, identifying);
+            }
+            if link_only {
+                // Keep the pad and cable handle; only the radio goes away.
+                execute_power_off(
+                    &serial,
+                    session,
+                    cache,
+                    claims,
+                    live_pads,
+                    rumble,
+                    active_rumble,
+                    hub,
+                    identifying,
+                    last_noisy_log,
+                    input_hot,
+                    true,
+                );
+                return false;
             }
             let now = Instant::now();
             if let Some(not_before) = rumble_defer_until(active_rumble, now) {
@@ -2143,6 +2301,7 @@ fn handle_cmd(
                 identifying,
                 last_noisy_log,
                 input_hot,
+                false,
             );
             false
         }
@@ -2262,6 +2421,159 @@ fn handle_cmd(
     }
 }
 
+/// Cold-poll link proof for the node the sample loop does **not** own.
+///
+/// A dual-link pad's input handle is one bus; the other node is never sampled,
+/// so its badge would otherwise be whatever was last seen. On a non-hot poll
+/// (the pad is idle), open each enumerated non-input path, read it, and union
+/// or clear the link. Failures use the existing probe backoff; two consecutive
+/// failures drop the link so a disconnected BT ghost cannot leave a stale badge.
+///
+/// Must run before the live snapshot is taken, and must never run while input
+/// is hot or the pad is actively used (the sample loop owns the reports).
+fn prove_other_links(
+    cache: &mut DeviceCache,
+    live_pads: &Mutex<HashMap<Serial, LivePadStatus>>,
+    devices: &[(String, String, Option<Connection>)],
+    input_hot: bool,
+    now: Instant,
+    timing: &mut HidPhaseTiming,
+) {
+    if devices.is_empty() {
+        return;
+    }
+
+    let targets: Vec<(Serial, Connection, Connection, Option<Instant>, Links)> = {
+        let Ok(guard) = live_pads.lock() else {
+            return;
+        };
+        guard
+            .iter()
+            .map(|(serial, pad)| {
+                let held = cache
+                    .devices
+                    .get(serial)
+                    .map(|open| {
+                        if open.is_bluetooth {
+                            Connection::Bluetooth
+                        } else {
+                            Connection::Usb
+                        }
+                    })
+                    .unwrap_or(pad.reading.connection);
+                (
+                    serial.clone(),
+                    held,
+                    pad.reading.connection,
+                    pad.last_input_at,
+                    pad.links,
+                )
+            })
+            .collect()
+    };
+    let skipped: std::collections::HashSet<String> =
+        cache.probe_skipped_paths().into_iter().collect();
+
+    for (serial, held, reading_link, last_input_at, links) in targets {
+        // A non-input link that vanished from a freshly refreshed list is gone.
+        // The held/sampling link is owned by the sample loop's silence path.
+        for link in [Connection::Usb, Connection::Bluetooth] {
+            if link == held || !links.contains(link) {
+                continue;
+            }
+            let enumerated = devices.iter().any(|(path, hint, path_link)| {
+                *path_link == Some(link) && path_matches_serial(cache, path, hint, &serial)
+            });
+            if !enumerated {
+                forget_link_proof(live_pads, serial.as_ref(), link);
+                crate::controller::hid::diag::diag_info(format!(
+                    "hid-diag: link absent serial={serial} link={}",
+                    link.as_str()
+                ));
+            }
+        }
+
+        if input_hot || pad_input_active_at(last_input_at, now) {
+            continue;
+        }
+        for (path, hint, path_link) in devices {
+            let Some(link) = path_link else {
+                continue;
+            };
+            // The sample loop owns the input link; never probe it here unless
+            // the stored reading still comes from a different (old) link —
+            // e.g. after a BT→USB handle upgrade while idle.
+            if *link == held && reading_link == held {
+                continue;
+            }
+            let key = poll_key_for_hint(hint, cache.resolved_serial_for_path(path));
+            if key.as_ref() != Some(&serial) && Serial::normalize(hint) != serial {
+                continue;
+            }
+            if skipped.contains(path) {
+                continue;
+            }
+
+            let read_started = Instant::now();
+            let probed: Option<(String, battery::BatteryReading, ControllerKind)> = (|| {
+                let api = &cache.api;
+                let info = api
+                    .device_list()
+                    .filter(|d| driver::is_gamepad(d))
+                    .find(|d| d.path().to_string_lossy().into_owned() == *path)?;
+                let driver = driver::find_for_info(info)?;
+                let product = driver.product_name(info.product_id()).to_string();
+                let device = info.open_device(api).ok()?;
+                let identity = resolve_device_identity(info, &device);
+                if Serial::normalize(identity.as_str()) != serial {
+                    return None;
+                }
+                let read = if *link == Connection::Bluetooth {
+                    driver.read_battery(&device)
+                } else {
+                    driver.read_battery_fast(&device)
+                };
+                read.ok().map(|reading| (product, reading, driver.kind()))
+            })(
+            );
+
+            match probed {
+                Some((product, reading, kind)) => {
+                    cache.note_probe_result(path, true);
+                    if *link == Connection::Usb && reading_link != Connection::Usb {
+                        remember_live_pad(
+                            live_pads,
+                            serial.as_ref(),
+                            product,
+                            reading,
+                            kind,
+                            false,
+                        );
+                    } else {
+                        remember_link_proof(live_pads, serial.as_ref(), *link);
+                    }
+                    crate::controller::hid::diag::diag_info(format!(
+                        "hid-diag: link proof serial={serial} link={} paths={}",
+                        link.as_str(),
+                        devices.len()
+                    ));
+                }
+                None => {
+                    cache.note_probe_result(path, false);
+                    if *link != held && cache.probe_fails(path) >= 2 {
+                        forget_link_proof(live_pads, serial.as_ref(), *link);
+                        crate::controller::hid::diag::diag_info(format!(
+                            "hid-diag: link lost serial={serial} link={}",
+                            link.as_str()
+                        ));
+                    }
+                }
+            }
+            timing.io_ms += read_started.elapsed().as_millis();
+        }
+    }
+}
+
 /// Incremental poll: reuse cached input handles, skip blocking battery reads
 /// when the sample path has fresh data, and reassert lightbar only where due.
 ///
@@ -2284,17 +2596,32 @@ fn poll_incremental(
     let mut timing = HidPhaseTiming::default();
     let now = Instant::now();
 
+    let enum_started = Instant::now();
+    let devices: Vec<(String, String, Option<Connection>)> = cache
+        .api
+        .device_list()
+        .filter(|d| driver::is_gamepad(d))
+        .map(|d| {
+            (
+                d.path().to_string_lossy().into_owned(),
+                hid_serial(d),
+                connection_for_bus(d.bus_type()),
+            )
+        })
+        .collect();
+    timing.enumerate_ms += enum_started.elapsed().as_millis();
+
+    if devices.is_empty() {
+        claims.sync(std::iter::empty::<&str>());
+        return (Ok(Vec::new()), timing);
+    }
+
+    // Cold polls prove/clear the link the sample loop does not own. This must
+    // run before the live snapshot so the statuses below carry the new links.
+    prove_other_links(cache, live_pads, &devices, input_hot, now, &mut timing);
+
     // Fresh live batteries (single lock; released before any HID I/O).
-    let live_snapshot: HashMap<
-        Serial,
-        (
-            String,
-            battery::BatteryReading,
-            Instant,
-            Option<Instant>,
-            ControllerKind,
-        ),
-    > = live_pads
+    let live_snapshot: HashMap<Serial, LivePadSnapshot> = live_pads
         .lock()
         .map(|guard| {
             guard
@@ -2308,26 +2635,13 @@ fn poll_incremental(
                             pad.updated_at,
                             pad.last_input_at,
                             pad.kind,
+                            pad.links,
                         ),
                     )
                 })
                 .collect()
         })
         .unwrap_or_default();
-
-    let enum_started = Instant::now();
-    let devices: Vec<(String, String)> = cache
-        .api
-        .device_list()
-        .filter(|d| driver::is_gamepad(d))
-        .map(|d| (d.path().to_string_lossy().into_owned(), hid_serial(d)))
-        .collect();
-    timing.enumerate_ms += enum_started.elapsed().as_millis();
-
-    if devices.is_empty() {
-        claims.sync(std::iter::empty::<&str>());
-        return (Ok(Vec::new()), timing);
-    }
 
     // Probe-failure holds: skip paths inside their exponential window, and
     // while live input is hot, defer *any* path that already failed a probe so
@@ -2338,14 +2652,14 @@ fn poll_incremental(
         cache.probe_skipped_paths().into_iter().collect();
     let live_fresh = live_snapshot
         .values()
-        .any(|(_, _, at, _, _)| now.saturating_duration_since(*at) < POLL_LIVE_BATTERY_STALE);
+        .any(|(_, _, at, _, _, _)| now.saturating_duration_since(*at) < POLL_LIVE_BATTERY_STALE);
     if input_hot && live_fresh {
         skip_probe.extend(cache.failed_probe_paths());
     }
     let log_probe_skip = cache.probe_skip_log_due(now);
 
     let mut statuses: Vec<ControllerStatus> = Vec::with_capacity(devices.len());
-    for (path, hint) in devices {
+    for (path, hint, _path_link) in devices {
         let key = poll_key_for_hint(&hint, cache.resolved_serial_for_path(&path))
             .unwrap_or_else(|| Serial::normalize(&hint));
         // An actively used pad (input within ~3s) is never probed: its battery
@@ -2353,14 +2667,14 @@ fn poll_incremental(
         // handle was dropped.
         let actively_used = live_snapshot
             .get(&key)
-            .is_some_and(|(_, _, _, input_at, _)| pad_input_active_at(*input_at, now));
+            .is_some_and(|(_, _, _, input_at, _, _)| pad_input_active_at(*input_at, now));
         // A live sample already proves the pad is present and carries its
         // battery. Emit status straight from it, even when the cached handle
         // is gone and a full probe would be skipped while input is hot.
         // Without this, a serial-less USB interface that missed one poll could
         // never re-enter the session while the user kept using the pad.
         if is_storable_serial(key.as_ref())
-            && let Some((product, reading, at, input_at, kind)) = live_snapshot.get(&key)
+            && let Some((product, reading, at, input_at, kind, links)) = live_snapshot.get(&key)
             && (pad_input_active_at(*input_at, now)
                 || now.saturating_duration_since(*at) < POLL_LIVE_BATTERY_STALE
                 || input_hot)
@@ -2369,17 +2683,18 @@ fn poll_incremental(
             if let Some(serial) = cache.launch_paths.take_serial_for_path(&path, key.as_ref()) {
                 launch_quiet.push(serial);
             }
-            statuses.push(poll::status_from_reading(
+            statuses.push(poll::status_from_reading_with_links(
                 driver,
                 product,
                 reading,
                 key.clone(),
+                *links,
             ));
             continue;
         }
         // Known pad on a live handle: fresh samples cost zero HID reads.
         if is_storable_serial(key.as_ref()) && cache.devices.contains_key(&key) {
-            if let Some((product, reading, at, input_at, _)) = live_snapshot.get(&key)
+            if let Some((product, reading, at, input_at, _, links)) = live_snapshot.get(&key)
                 && (pad_input_active_at(*input_at, now)
                     || now.saturating_duration_since(*at) < POLL_LIVE_BATTERY_STALE
                     // While input is hot, the sample loop is the sole reader:
@@ -2394,7 +2709,9 @@ fn poll_incremental(
                 if let Some(serial) = cache.launch_paths.take_serial_for_path(&path, key.as_ref()) {
                     launch_quiet.push(serial);
                 }
-                statuses.push(poll::status_from_reading(driver, product, reading, key));
+                statuses.push(poll::status_from_reading_with_links(
+                    driver, product, reading, key, *links,
+                ));
                 continue;
             }
             // Stale: fail-fast read on the cached handle (no extra open).
@@ -2425,8 +2742,15 @@ fn poll_incremental(
                         kind,
                         false,
                     );
+                    let links = live_snapshot
+                        .get(&key)
+                        .map(|(_, _, _, _, _, links)| *links)
+                        .unwrap_or_default()
+                        .with(reading.connection);
                     if let Some(driver) = driver::find_for_kind(kind) {
-                        statuses.push(poll::status_from_reading(driver, &product, &reading, key));
+                        statuses.push(poll::status_from_reading_with_links(
+                            driver, &product, &reading, key, links,
+                        ));
                     }
                     continue;
                 }
@@ -2559,12 +2883,17 @@ fn poll_incremental(
         let Some(driver) = driver::find_for_kind(kind) else {
             continue;
         };
-        statuses.push(poll::status_from_reading(
-            driver, &product, &reading, serial,
+        let links = live_snapshot
+            .get(&Serial::normalize(&serial))
+            .map(|(_, _, _, _, _, links)| *links)
+            .unwrap_or_default()
+            .with(reading.connection);
+        statuses.push(poll::status_from_reading_with_links(
+            driver, &product, &reading, serial, links,
         ));
     }
 
-    let mut statuses = battery::dedupe_statuses(statuses);
+    let mut statuses = battery::merge_statuses(statuses);
     statuses.sort_by(|a, b| a.serial.cmp(&b.serial));
     for (i, status) in statuses.iter_mut().enumerate() {
         status.index = i + 1;
@@ -2638,6 +2967,7 @@ fn worker_loop(
                 &identifying,
                 &last_noisy_log,
                 hot,
+                false,
             );
         }
         let identifying_now = session.is_some() || identifying.load(Ordering::SeqCst);
@@ -2853,6 +3183,25 @@ fn log_cmd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usb_cable_upgrades_a_bt_handle_only() {
+        assert!(should_upgrade_to_usb(true, true));
+        assert!(!should_upgrade_to_usb(true, false));
+        assert!(!should_upgrade_to_usb(false, true));
+        assert!(!should_upgrade_to_usb(false, false));
+    }
+
+    #[test]
+    fn bus_mapping_keeps_dualsense_links_only() {
+        assert_eq!(connection_for_bus(BusType::Usb), Some(Connection::Usb));
+        assert_eq!(
+            connection_for_bus(BusType::Bluetooth),
+            Some(Connection::Bluetooth)
+        );
+        assert_eq!(connection_for_bus(BusType::Unknown), None);
+        assert_eq!(connection_for_bus(BusType::I2c), None);
+    }
 
     #[test]
     fn active_pad_window_is_bounded() {

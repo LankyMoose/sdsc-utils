@@ -76,7 +76,7 @@ pub mod radius {
 pub mod type_scale {
     /// Fine print: timeline ticks, tertiary labels.
     pub const CAPTION: f32 = 11.0;
-    /// Meta lines under titles (connection · state).
+    /// Meta lines under titles (link icons · state).
     pub const META: f32 = 13.0;
     /// Default body / labels / footer hints.
     pub const BODY: f32 = 14.0;

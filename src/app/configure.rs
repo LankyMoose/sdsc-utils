@@ -1047,11 +1047,13 @@ impl App {
                 }
                 (next, false, false)
             }
-            // Plugging in or unplugging is a charge edge, so it credits
-            // analytics the same way stepping the cycle does.
-            EmulatorCommand::SetConnection(serial, connection) => {
-                (emulate::set_link(&fleet, serial, *connection), true, true)
-            }
+            // A link toggle is a charge edge, so it credits analytics the same
+            // way stepping the cycle does.
+            EmulatorCommand::SetLink(serial, link, enabled) => (
+                emulate::set_link(&fleet, serial, *link, *enabled),
+                true,
+                true,
+            ),
             // Plugging in or unplugging is a real connect/disconnect edge.
             EmulatorCommand::SetConnected(serial, connected) => {
                 let next = emulate::update(&fleet, serial, |p| p.connected = *connected);
@@ -1085,10 +1087,10 @@ impl App {
                 self.session
                     .analytics
                     .dev_credit_active(pad.serial().as_ref(), emulate::CHARGE_STEP_TIME);
-                let (percent, connection, state) = emulate::step_charge(&pad.status);
+                let (percent, links, state) = emulate::step_charge(&pad.status);
                 let next = emulate::update(&fleet, serial, |p| {
                     p.status.percent = percent;
-                    p.status.connection = connection;
+                    p.status.links = links;
                     p.status.state = state;
                 });
                 (next, true, true)
@@ -1100,10 +1102,10 @@ impl App {
                 self.session
                     .analytics
                     .dev_credit_active(pad.serial().as_ref(), emulate::DRAIN_STEP_TIME);
-                let (percent, connection, state) = emulate::step_drain(&pad.status);
+                let (percent, links, state) = emulate::step_drain(&pad.status);
                 let next = emulate::update(&fleet, serial, |p| {
                     p.status.percent = percent;
-                    p.status.connection = connection;
+                    p.status.links = links;
                     p.status.state = state;
                 });
                 (next, true, true)

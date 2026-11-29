@@ -52,6 +52,167 @@ impl std::fmt::Display for Connection {
     }
 }
 
+/// The set of links currently proven for one physical pad.
+///
+/// USB and Bluetooth are not mutually exclusive: a DualSense can be attached
+/// over the cable while its radio link is still up. Keep [`Connection`] as the
+/// single report transport (a reading comes from one bus); this is the pad's
+/// state. One `ControllerStatus` per serial, never one per link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct Links {
+    #[serde(default)]
+    pub usb: bool,
+    #[serde(default)]
+    pub bluetooth: bool,
+}
+
+impl Links {
+    pub const NONE: Self = Self {
+        usb: false,
+        bluetooth: false,
+    };
+    pub const USB: Self = Self {
+        usb: true,
+        bluetooth: false,
+    };
+    pub const BLUETOOTH: Self = Self {
+        usb: false,
+        bluetooth: true,
+    };
+    pub const BOTH: Self = Self {
+        usb: true,
+        bluetooth: true,
+    };
+
+    pub fn has_usb(self) -> bool {
+        self.usb
+    }
+
+    pub fn has_bluetooth(self) -> bool {
+        self.bluetooth
+    }
+
+    pub fn any(self) -> bool {
+        self.usb || self.bluetooth
+    }
+
+    pub fn is_empty(self) -> bool {
+        !self.any()
+    }
+
+    pub fn is_usb_only(self) -> bool {
+        self.usb && !self.bluetooth
+    }
+
+    pub fn is_bluetooth_only(self) -> bool {
+        self.bluetooth && !self.usb
+    }
+
+    pub fn is_dual(self) -> bool {
+        self.usb && self.bluetooth
+    }
+
+    pub fn contains(self, link: Connection) -> bool {
+        match link {
+            Connection::Usb => self.usb,
+            Connection::Bluetooth => self.bluetooth,
+        }
+    }
+
+    pub fn with(self, link: Connection) -> Self {
+        match link {
+            Connection::Usb => Self { usb: true, ..self },
+            Connection::Bluetooth => Self {
+                bluetooth: true,
+                ..self
+            },
+        }
+    }
+
+    pub fn without(self, link: Connection) -> Self {
+        match link {
+            Connection::Usb => Self { usb: false, ..self },
+            Connection::Bluetooth => Self {
+                bluetooth: false,
+                ..self
+            },
+        }
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            usb: self.usb || other.usb,
+            bluetooth: self.bluetooth || other.bluetooth,
+        }
+    }
+
+    /// Active links in stable USB-then-Bluetooth order.
+    pub fn iter(self) -> impl Iterator<Item = Connection> {
+        [Connection::Usb, Connection::Bluetooth]
+            .into_iter()
+            .filter(move |link| self.contains(*link))
+    }
+
+    /// "USB", "Bluetooth", "USB + Bluetooth", or "None".
+    pub fn as_str(self) -> &'static str {
+        match (self.usb, self.bluetooth) {
+            (true, true) => "USB + Bluetooth",
+            (true, false) => "USB",
+            (false, true) => "Bluetooth",
+            (false, false) => "None",
+        }
+    }
+
+    /// Parse a persisted label. Accepts the old single-link values and the
+    /// combined form written by [`Self::as_str`].
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label.trim().to_ascii_lowercase().as_str() {
+            "usb" => Some(Self::USB),
+            "bluetooth" | "bt" => Some(Self::BLUETOOTH),
+            "usb + bluetooth" | "usb+bluetooth" | "usb,bluetooth" | "both" => Some(Self::BOTH),
+            "none" | "disconnected" => Some(Self::NONE),
+            _ => None,
+        }
+    }
+}
+
+impl From<Connection> for Links {
+    fn from(link: Connection) -> Self {
+        match link {
+            Connection::Usb => Self::USB,
+            Connection::Bluetooth => Self::BLUETOOTH,
+        }
+    }
+}
+
+impl std::fmt::Display for Links {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What the Bluetooth-control action does for a connected pad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BluetoothAction {
+    /// Only link is Bluetooth: send OFF and the pad leaves.
+    PowerOff,
+    /// USB is also present: send OFF but keep the pad and the cable link.
+    DisconnectLink,
+}
+
+impl BluetoothAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PowerOff => "Power off",
+            Self::DisconnectLink => "Disconnect Bluetooth",
+        }
+    }
+
+    pub fn is_link_only(self) -> bool {
+        matches!(self, Self::DisconnectLink)
+    }
+}
+
 /// DualSense-style coarse battery state (also used as the shared UI model).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,6 +252,8 @@ impl PowerState {
 pub struct Capabilities {
     pub lightbar: bool,
     pub rumble: bool,
+    /// Supports feature report `0x08`: power off a BT-only pad, or drop the
+    /// Bluetooth link while keeping a dual-link pad on USB.
     pub power_off: bool,
 }
 
@@ -114,7 +277,7 @@ pub struct ControllerStatus {
     pub index: usize,
     pub kind: ControllerKind,
     pub product: String,
-    pub connection: Connection,
+    pub links: Links,
     pub serial: Serial,
     pub percent: u8,
     pub state: PowerState,
@@ -193,6 +356,18 @@ impl ControllerStatus {
     pub fn is_low_battery(&self, threshold: u8) -> bool {
         self.percent <= threshold && self.state.is_discharging()
     }
+
+    /// Which Bluetooth-control action this pad offers, if any.
+    pub fn bluetooth_action(&self) -> Option<BluetoothAction> {
+        if !self.capabilities.power_off || !self.links.has_bluetooth() {
+            return None;
+        }
+        Some(if self.links.has_usb() {
+            BluetoothAction::DisconnectLink
+        } else {
+            BluetoothAction::PowerOff
+        })
+    }
 }
 
 #[cfg(test)]
@@ -255,7 +430,7 @@ mod tests {
             index: 1,
             kind: ControllerKind::DualSense,
             product: "DualSense".to_string(),
-            connection: Connection::Bluetooth,
+            links: Links::BLUETOOTH,
             serial: Serial::from("abc123"),
             percent: 50,
             state: PowerState::Discharging,
@@ -269,5 +444,61 @@ mod tests {
         // Full round trip: the shape still deserializes.
         let back: ControllerStatus = serde_json::from_value(value).unwrap();
         assert_eq!(back.serial, status.serial);
+        assert_eq!(back.links, Links::BLUETOOTH);
+    }
+
+    #[test]
+    fn links_labels_and_parse_include_the_combined_form() {
+        assert_eq!(Links::USB.as_str(), "USB");
+        assert_eq!(Links::BLUETOOTH.as_str(), "Bluetooth");
+        assert_eq!(Links::BOTH.as_str(), "USB + Bluetooth");
+        assert_eq!(Links::from_label("USB"), Some(Links::USB));
+        assert_eq!(Links::from_label("bluetooth"), Some(Links::BLUETOOTH));
+        assert_eq!(Links::from_label("USB + Bluetooth"), Some(Links::BOTH));
+        assert_eq!(Links::from_label("usb,bluetooth"), Some(Links::BOTH));
+        assert_eq!(Links::from_label("nope"), None);
+        assert_eq!(Links::BOTH.to_string(), "USB + Bluetooth");
+    }
+
+    #[test]
+    fn links_union_and_membership() {
+        let both = Links::USB.union(Links::BLUETOOTH);
+        assert_eq!(both, Links::BOTH);
+        assert!(both.is_dual());
+        assert!(both.has_usb() && both.has_bluetooth());
+        assert_eq!(
+            both.iter().collect::<Vec<_>>(),
+            vec![Connection::Usb, Connection::Bluetooth]
+        );
+        assert_eq!(Links::BOTH.without(Connection::Bluetooth), Links::USB);
+        assert_eq!(Links::USB.without(Connection::Usb), Links::NONE);
+        assert!(!Links::NONE.any());
+        assert_eq!(Links::from(Connection::Bluetooth), Links::BLUETOOTH);
+    }
+
+    #[test]
+    fn bluetooth_action_distinguishes_power_off_from_link_off() {
+        let mut status = ControllerStatus {
+            index: 1,
+            kind: ControllerKind::DualSense,
+            product: "DualSense".to_string(),
+            links: Links::BLUETOOTH,
+            serial: Serial::from("abc"),
+            percent: 50,
+            state: PowerState::Discharging,
+            capabilities: Capabilities::FULL,
+        };
+        assert_eq!(status.bluetooth_action(), Some(BluetoothAction::PowerOff));
+        status.links = Links::BOTH;
+        assert_eq!(
+            status.bluetooth_action(),
+            Some(BluetoothAction::DisconnectLink)
+        );
+        assert!(BluetoothAction::DisconnectLink.is_link_only());
+        status.links = Links::USB;
+        assert_eq!(status.bluetooth_action(), None);
+        status.links = Links::BLUETOOTH;
+        status.capabilities = Capabilities::NONE;
+        assert_eq!(status.bluetooth_action(), None);
     }
 }

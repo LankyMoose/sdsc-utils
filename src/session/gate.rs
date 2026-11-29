@@ -19,7 +19,7 @@ pub fn has_home_presence(controllers: &[ControllerStatus], include_usb: bool) ->
         if include_usb {
             true
         } else {
-            c.connection.is_bluetooth()
+            c.links.has_bluetooth()
         }
     })
 }
@@ -43,7 +43,8 @@ pub fn should_auto_open_home(
         && !fullscreen
 }
 
-/// Close Home when qualifying presence drops 1→0 while the window is visible.
+/// Close Home when the last pad leaves (callers pass **raw** presence, not the
+/// Bluetooth-qualifying subset — a BT→USB switch must not close the screen).
 pub fn should_auto_close_home(prev_present: bool, next_present: bool, home_visible: bool) -> bool {
     prev_present && !next_present && home_visible
 }
@@ -73,7 +74,7 @@ pub fn should_skip_connect_cooldown_on_power_off(
     let target = Serial::normalize(serial);
     let qualifying: Vec<&ControllerStatus> = controllers
         .iter()
-        .filter(|c| include_usb || c.connection.is_bluetooth())
+        .filter(|c| include_usb || c.links.has_bluetooth())
         .collect();
     qualifying.len() == 1
         && qualifying
@@ -235,11 +236,12 @@ mod tests {
     }
 
     #[test]
-    fn usb_off_last_bluetooth_leave_closes_with_usb_remaining() {
-        let prev = has_home_presence(&[usb_pad("aa:bb"), pad("cc:dd")], false);
-        let next = has_home_presence(&[usb_pad("aa:bb")], false);
-        assert!(should_auto_close_home(prev, next, true));
-        assert!(!should_auto_close_home(prev, next, false));
+    fn raw_last_pad_leave_closes_home() {
+        // Callers pass raw presence: one USB pad remains => no close.
+        assert!(!should_auto_close_home(true, true, true));
+        // Last pad gone => close only when Home is visible.
+        assert!(should_auto_close_home(true, false, true));
+        assert!(!should_auto_close_home(true, false, false));
     }
 
     #[test]

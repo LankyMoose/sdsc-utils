@@ -35,7 +35,7 @@ use crate::controller::hid::poll::{
 use crate::controller::hid::worker::HidWorkerHandle;
 use crate::controller::known::KnownControllers;
 #[cfg(debug_assertions)]
-use crate::controller::model::Connection;
+use crate::controller::model::Links;
 use crate::controller::model::{ControllerStatus, Serial};
 use crate::domain::pad::ChordReleaseDetector;
 use crate::games::GamesCatalog;
@@ -1126,7 +1126,7 @@ impl App {
                     (
                         r.serial.clone(),
                         r.percent,
-                        Connection::from_label(&r.connection).unwrap_or(Connection::Bluetooth),
+                        Links::from_label(&r.connection).unwrap_or(Links::BLUETOOTH),
                     )
                 })
                 .collect::<Vec<_>>();
@@ -3516,11 +3516,32 @@ impl App {
         else {
             return;
         };
-        if !controller.capabilities.power_off || !controller.connection.is_bluetooth() {
+        let Some(action) = controller.bluetooth_action() else {
             app_log::warn(format!(
                 "power-off ignored for {serial} ({})",
-                controller.connection
+                controller.links
             ));
+            return;
+        };
+
+        if action.is_link_only() {
+            // Keep the pad and the cable link; clear the badge optimistically
+            // until the next poll/sample confirms the radio is down.
+            if let Some(controller) = self
+                .session
+                .controllers
+                .iter_mut()
+                .find(|c| c.serial == *serial)
+            {
+                controller.links = controller
+                    .links
+                    .without(crate::controller::model::Connection::Bluetooth);
+            }
+            self.sync_popup_rows();
+            if self.home_visible {
+                self.sync_home_controllers();
+            }
+            self.hid_worker.power_off(serial.clone(), true);
             return;
         }
 
@@ -3535,7 +3556,7 @@ impl App {
         ) {
             self.session.mark_skip_connect_cooldown();
         }
-        self.hid_worker.power_off(serial.clone());
+        self.hid_worker.power_off(serial.clone(), false);
     }
 
     fn toggle_remember(&mut self, serial: &Serial) -> Task<Message> {
@@ -4491,7 +4512,7 @@ mod tests {
         let remembered = vec![(
             known.remembered_disconnected(&[])[0].serial.clone(),
             50,
-            Connection::Bluetooth,
+            Connection::Bluetooth.into(),
         )];
         assert_eq!(
             emulate::rehydrate(&remembered).len(),

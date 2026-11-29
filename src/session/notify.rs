@@ -4,7 +4,7 @@
 //! threshold into the low window. A pad that appears already low does not.
 //! Connect toasts skip serials queued as already present at process launch.
 
-use crate::controller::model::{ControllerStatus, PowerState, Serial};
+use crate::controller::model::{ControllerStatus, Links, PowerState, Serial};
 use crate::persist::prefs::Prefs;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -22,7 +22,7 @@ pub struct NotifyTracker {
     launch_quiet: HashSet<Serial>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotifyKind {
     Connect,
     Disconnect,
@@ -37,6 +37,10 @@ pub struct NotifyEvent {
     pub percent: Option<u8>,
     pub serial: Serial,
     pub state: PowerState,
+    /// Links proven when the event fired; `None` for a disconnected pad (the
+    /// toast renders no connection badge).
+    #[serde(default)]
+    pub links: Option<Links>,
 }
 
 impl NotifyTracker {
@@ -187,7 +191,14 @@ fn format_event(
     let name = nickname
         .filter(|value| !value.is_empty())
         .unwrap_or(controller.product.as_str());
-    let heading = format!("{name} ({})", controller.connection);
+    // The heading is just the name now; the toast renders the link badge
+    // separately. A disconnected pad has no link badge.
+    let heading = name.to_string();
+    let links = if matches!(kind, NotifyKind::Disconnect) {
+        None
+    } else {
+        Some(controller.links)
+    };
     match kind {
         NotifyKind::Connect => NotifyEvent {
             heading,
@@ -195,6 +206,7 @@ fn format_event(
             percent: Some(controller.percent),
             serial: controller.serial.clone(),
             state: controller.state,
+            links,
         },
         NotifyKind::Disconnect => NotifyEvent {
             heading,
@@ -202,6 +214,7 @@ fn format_event(
             percent: Some(controller.percent),
             serial: controller.serial.clone(),
             state: controller.state,
+            links,
         },
         NotifyKind::Low => NotifyEvent {
             heading,
@@ -209,6 +222,7 @@ fn format_event(
             percent: Some(controller.percent),
             serial: controller.serial.clone(),
             state: controller.state,
+            links,
         },
         NotifyKind::Charged => NotifyEvent {
             heading,
@@ -216,6 +230,7 @@ fn format_event(
             percent: Some(100),
             serial: controller.serial.clone(),
             state: PowerState::Complete,
+            links,
         },
     }
 }
@@ -389,7 +404,8 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].body, "Disconnected");
         assert_eq!(events[0].percent, Some(40));
-        assert_eq!(events[0].heading, "DualSense (Bluetooth)");
+        assert_eq!(events[0].heading, "DualSense");
+        assert_eq!(events[0].links, None, "a disconnect shows no link badge");
     }
 
     #[test]
@@ -405,7 +421,8 @@ mod tests {
             (serial == "a").then(|| "Left pad".to_string())
         });
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].heading, "Left pad (USB)");
+        assert_eq!(events[0].heading, "Left pad");
+        assert_eq!(events[0].links, Some(crate::controller::model::Links::USB));
     }
 
     #[test]

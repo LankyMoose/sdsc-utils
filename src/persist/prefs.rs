@@ -60,8 +60,8 @@ impl GamesSortMode {
 pub enum HomeAutoOpen {
     /// Never auto-open (manual / gesture open only).
     Never,
-    /// Only Bluetooth connects open Home; USB pads are ignored for open
-    /// and close.
+    /// Only Bluetooth connects open Home; USB-only pads are ignored for open.
+    /// Close waits until every pad is gone (a BT→USB switch keeps Home up).
     Bluetooth,
     /// Any controller connect opens Home (default).
     #[default]

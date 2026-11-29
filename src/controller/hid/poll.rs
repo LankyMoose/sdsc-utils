@@ -9,7 +9,7 @@ use crate::controller::dualsense::identity::{self as dualsense, HidIoLock, hid_s
 use crate::controller::dualsense::lightbar::{self, ClaimStore, HidPhaseTiming};
 use crate::controller::hid::launch_paths::LaunchPaths;
 use crate::controller::hid::policy::Policy;
-use crate::controller::model::{ControllerStatus, Serial};
+use crate::controller::model::{ControllerStatus, Links, Serial};
 use crate::domain::color::SpectrumService;
 use crate::platform::app_log;
 use hidapi::{DeviceInfo, HidApi};
@@ -41,13 +41,13 @@ struct PolledPad {
     status: ControllerStatus,
 }
 
-/// Collapse USB+BT of the same pad, keeping the preferred open handle (USB wins).
+/// Merge USB+BT of the same pad, keeping the preferred reading (USB wins).
 ///
-/// Delegates to [`battery::dedupe_statuses`] (single USB-wins implementation);
+/// Delegates to [`battery::merge_statuses`] (single link-union implementation);
 /// this is just the `PolledPad` newtype adapter.
-fn dedupe_polled(pads: Vec<PolledPad>) -> Vec<PolledPad> {
+fn merge_polled(pads: Vec<PolledPad>) -> Vec<PolledPad> {
     let statuses: Vec<ControllerStatus> = pads.into_iter().map(|p| p.status).collect();
-    battery::dedupe_statuses(statuses)
+    battery::merge_statuses(statuses)
         .into_iter()
         .map(|status| PolledPad { status })
         .collect()
@@ -62,11 +62,29 @@ pub(crate) fn status_from_reading(
     reading: &battery::BatteryReading,
     serial: impl Into<Serial>,
 ) -> ControllerStatus {
+    status_from_reading_with_links(
+        driver,
+        product,
+        reading,
+        serial,
+        Links::from(reading.connection),
+    )
+}
+
+/// Same, but with the pad's full link set (the reading only names its source
+/// bus; a dual-link pad carries both).
+pub(crate) fn status_from_reading_with_links(
+    driver: &dyn ControllerDriver,
+    product: &str,
+    reading: &battery::BatteryReading,
+    serial: impl Into<Serial>,
+    links: Links,
+) -> ControllerStatus {
     ControllerStatus {
         index: 0,
         kind: driver.kind(),
         product: product.into(),
-        connection: reading.connection,
+        links,
         serial: serial.into(),
         percent: reading.percent,
         state: reading.state,
@@ -268,7 +286,7 @@ fn poll_controllers_with_api(
         }
     }
 
-    let mut pads = dedupe_polled(pads);
+    let mut pads = merge_polled(pads);
     pads.sort_by(|a, b| a.status.serial.cmp(&b.status.serial));
     for (i, pad) in pads.iter_mut().enumerate() {
         pad.status.index = i + 1;
@@ -386,7 +404,8 @@ mod tests {
         assert_eq!(status.product, "FakePad");
         assert_eq!(status.percent, 55);
         assert_eq!(status.state, PowerState::Discharging);
-        assert!(status.connection.is_bluetooth());
+        assert!(status.links.has_bluetooth());
+        assert_eq!(status.links, crate::controller::model::Links::BLUETOOTH);
         assert_eq!(status.serial.as_ref(), "aa:bb:cc");
         // Poll publishes exactly these capabilities: all-false for the fake.
         assert_eq!(

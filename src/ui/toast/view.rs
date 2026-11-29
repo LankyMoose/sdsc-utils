@@ -60,11 +60,31 @@ where
         .height(Fill)
         .style(theme::rail(accent, opacity));
 
+    let heading: Element<'_, Message> =
+        match message.links {
+            Some(links) => row![
+                text(message.heading.as_str())
+                    .size(HEADING_SIZE)
+                    .color(theme::scale_alpha(theme::INK, content)),
+                crate::ui::link_icons::link_icons(
+                    links,
+                    13.0,
+                    theme::scale_alpha(theme::INK, content),
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Fill)
+            .into(),
+            None => text(message.heading.as_str())
+                .size(HEADING_SIZE)
+                .color(theme::scale_alpha(theme::INK, content))
+                .width(Fill)
+                .into(),
+        };
+
     let body = column![
-        text(message.heading.as_str())
-            .size(HEADING_SIZE)
-            .color(theme::scale_alpha(theme::INK, content))
-            .width(Fill),
+        heading,
         text(message.body.as_str())
             .size(BODY_SIZE)
             .color(theme::scale_alpha(theme::MUTED, content))

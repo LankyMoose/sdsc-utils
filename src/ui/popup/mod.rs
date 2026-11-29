@@ -2,7 +2,7 @@
 
 use crate::controller::dualsense::lightbar;
 use crate::controller::known::KnownController;
-use crate::controller::model::{ControllerStatus, Serial};
+use crate::controller::model::{BluetoothAction, ControllerStatus, Links, Serial};
 use crate::ui::color::BatterySpectrum;
 use crate::ui::percent_ring::{self, POPUP_SIZE};
 use crate::ui::svg_icon;
@@ -51,7 +51,7 @@ pub struct ControllerRow {
     pub serial: Serial,
     pub product: String,
     pub nickname: Option<String>,
-    pub connection: String,
+    pub links: Links,
     pub state: String,
     pub percent: u8,
     pub connected: bool,
@@ -77,7 +77,7 @@ impl ControllerRow {
             serial: controller.serial.clone(),
             product: controller.product.clone(),
             nickname,
-            connection: controller.connection.to_string(),
+            links: controller.links,
             state: if controller.is_low_battery(low_battery_percent) {
                 "low battery".to_string()
             } else {
@@ -103,7 +103,7 @@ impl ControllerRow {
             serial: controller.serial.clone(),
             product: controller.product.clone(),
             nickname,
-            connection: controller.connection.clone(),
+            links: Links::from_label(&controller.connection).unwrap_or_default(),
             state: "disconnected".to_string(),
             percent: controller.percent,
             connected: false,
@@ -127,8 +127,24 @@ impl ControllerRow {
         self.connected && self.supports_identify
     }
 
+    /// Which Bluetooth-control action this row offers, if any.
+    pub fn bluetooth_action(&self) -> Option<BluetoothAction> {
+        if !self.connected || !self.supports_power_off || !self.links.has_bluetooth() {
+            return None;
+        }
+        Some(if self.links.has_usb() {
+            BluetoothAction::DisconnectLink
+        } else {
+            BluetoothAction::PowerOff
+        })
+    }
+
     pub fn show_power_off(&self) -> bool {
-        self.connected && self.supports_power_off && self.connection == "Bluetooth"
+        self.bluetooth_action() == Some(BluetoothAction::PowerOff)
+    }
+
+    pub fn show_disconnect_bluetooth(&self) -> bool {
+        self.bluetooth_action() == Some(BluetoothAction::DisconnectLink)
     }
 
     pub fn show_edit(&self) -> bool {
@@ -471,29 +487,37 @@ fn controller_row<'a>(
 
     let actions = row_actions(state, entry, powering_off);
 
-    let (meta_text, meta_color) = if powering_off {
-        ("Powering off".to_string(), theme::MUTED)
+    let state_text: Option<(&str, Color)> = if powering_off {
+        Some(("Powering off", theme::MUTED))
+    } else if !entry.connected || entry.state == "discharging" {
+        // The dimmed row / battery ring already says this; the link icons are
+        // the useful meta.
+        None
+    } else if entry.low {
+        Some((entry.state.as_str(), theme::WARNING))
     } else {
-        (
-            format!("{} · {}", entry.connection, entry.state),
-            if entry.low {
-                theme::WARNING
-            } else {
-                theme::DIM
-            },
-        )
+        Some((entry.state.as_str(), theme::DIM))
     };
-    let meta = text(meta_text)
-        .size(theme::type_scale::META)
-        .color(fade(meta_color, appear))
-        .width(Fill);
+    let active = fade(if live { theme::INK } else { theme::MUTED }, appear);
+    let mut meta = row![].spacing(6).align_y(Alignment::Center).width(Fill);
+    if entry.connected {
+        meta = meta.push(crate::ui::link_icons::link_icons(entry.links, 13.0, active));
+    }
+    if let Some((state_label, state_color)) = state_text {
+        meta = meta.push(
+            text(state_label)
+                .size(theme::type_scale::META)
+                .color(fade(state_color, appear))
+                .width(Fill),
+        );
+    }
 
-    let details = column![
-        row![name, actions].spacing(6).align_y(Alignment::Center),
-        meta
-    ]
-    .spacing(4)
-    .width(Fill);
+    let mut details = column![row![name, actions].spacing(6).align_y(Alignment::Center)]
+        .spacing(4)
+        .width(Fill);
+    if entry.connected || state_text.is_some() {
+        details = details.push(meta);
+    }
 
     container(
         row![ring, details]
@@ -575,6 +599,14 @@ fn row_actions<'a>(
                 PopupMessage::PowerOff(entry.serial.clone()),
             ));
         }
+        if entry.show_disconnect_bluetooth() {
+            actions = actions.push(icon_button(
+                svg_icon::BLUETOOTH_OFF_SVG,
+                theme::MUTED,
+                "Disconnect Bluetooth",
+                PopupMessage::PowerOff(entry.serial.clone()),
+            ));
+        }
     }
     actions.into()
 }
@@ -630,5 +662,86 @@ mod tests {
         assert!((two - one - (ROW_HEIGHT + ROW_SPACING)).abs() < 0.01);
         assert!(window_height(50, Some(1080.0)) <= 540.0);
         assert!(window_height(0, None) > chrome_height());
+    }
+
+    #[test]
+    fn view_composes_for_dual_and_usb_only_rows() {
+        let spectrum = BatterySpectrum::default_spectrum();
+        let dual = ControllerRow::connected(&dual_status(), false, true, None, 20, None);
+        let usb = ControllerRow::connected(
+            &ControllerStatus {
+                links: Links::USB,
+                ..dual_status()
+            },
+            false,
+            true,
+            None,
+            20,
+            None,
+        );
+        let rows = vec![dual, usb];
+        let _: Element<'_, PopupMessage> = view(&State::default(), &rows, &spectrum, None);
+    }
+
+    fn dual_status() -> ControllerStatus {
+        ControllerStatus {
+            index: 1,
+            kind: crate::controller::model::ControllerKind::DualSense,
+            product: "DualSense".to_string(),
+            links: Links::BOTH,
+            serial: Serial::from("abc"),
+            percent: 50,
+            state: crate::controller::model::PowerState::Charging,
+            capabilities: crate::controller::model::Capabilities::FULL,
+        }
+    }
+
+    #[test]
+    fn row_actions_distinguish_power_off_from_link_off() {
+        let status = dual_status();
+        let dual = ControllerRow::connected(&status, false, true, None, 20, None);
+        assert!(dual.show_disconnect_bluetooth());
+        assert!(!dual.show_power_off());
+
+        let bt_only = ControllerRow::connected(
+            &ControllerStatus {
+                links: Links::BLUETOOTH,
+                ..status
+            },
+            false,
+            true,
+            None,
+            20,
+            None,
+        );
+        assert!(bt_only.show_power_off());
+        assert!(!bt_only.show_disconnect_bluetooth());
+
+        let usb_only = ControllerRow::connected(
+            &ControllerStatus {
+                links: Links::USB,
+                ..bt_only_status()
+            },
+            false,
+            true,
+            None,
+            20,
+            None,
+        );
+        assert!(!usb_only.show_power_off());
+        assert!(!usb_only.show_disconnect_bluetooth());
+    }
+
+    fn bt_only_status() -> ControllerStatus {
+        ControllerStatus {
+            index: 1,
+            kind: crate::controller::model::ControllerKind::DualSense,
+            product: "DualSense".to_string(),
+            links: Links::BLUETOOTH,
+            serial: Serial::from("abc"),
+            percent: 50,
+            state: crate::controller::model::PowerState::Discharging,
+            capabilities: crate::controller::model::Capabilities::FULL,
+        }
     }
 }

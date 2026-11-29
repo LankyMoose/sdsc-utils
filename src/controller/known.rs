@@ -39,7 +39,7 @@ impl KnownController {
         Self {
             serial: status.serial.clone(),
             product: status.product.clone(),
-            connection: status.connection.to_string(),
+            connection: status.links.to_string(),
             percent: status.percent,
             kind: status.kind,
         }
@@ -47,7 +47,7 @@ impl KnownController {
 
     fn update_from_status(&mut self, status: &ControllerStatus) -> bool {
         let product = status.product.clone();
-        let connection = status.connection.to_string();
+        let connection = status.links.to_string();
         let changed = self.product != product
             || self.connection != connection
             || self.percent != status.percent
@@ -239,6 +239,8 @@ fn store_path() -> PathBuf {
 mod tests {
     use super::*;
     use crate::controller::dualsense::battery::dualsense_status;
+    #[cfg(debug_assertions)]
+    use crate::controller::model::Links;
     use crate::controller::model::{Connection, ControllerStatus, PowerState};
 
     fn pad(serial: &str, percent: u8, connection: Connection) -> ControllerStatus {
@@ -284,14 +286,14 @@ mod tests {
         store.remember(&pad("REAL-xyz", 70, Connection::Usb));
 
         // `remembered_disconnected` is the boot-time view (no live list yet).
-        let remembered: Vec<(Serial, u8, Connection)> = store
+        let remembered: Vec<(Serial, u8, Links)> = store
             .remembered_disconnected(&[])
             .into_iter()
             .map(|r| {
                 (
                     r.serial.clone(),
                     r.percent,
-                    Connection::from_label(&r.connection).expect("persisted link parses"),
+                    Links::from_label(&r.connection).expect("persisted link parses"),
                 )
             })
             .collect();
@@ -326,14 +328,14 @@ mod tests {
         assert!(store.forget("emu-1"));
         assert!(!store.is_remembered("emu-1"));
 
-        let remembered: Vec<(Serial, u8, Connection)> = store
+        let remembered: Vec<(Serial, u8, Links)> = store
             .remembered_disconnected(&[])
             .into_iter()
             .map(|r| {
                 (
                     r.serial.clone(),
                     r.percent,
-                    Connection::from_label(&r.connection).expect("parses"),
+                    Links::from_label(&r.connection).expect("parses"),
                 )
             })
             .collect();

@@ -1488,7 +1488,7 @@ impl State {
             && self.apps_menu.is_none()
             && self.focus == HomeFocus::Controllers
             && self.controller_selected().is_some_and(|row| {
-                row.show_power_off() && self.powering_off.as_ref() != Some(&row.serial)
+                row.bluetooth_action().is_some() && self.powering_off.as_ref() != Some(&row.serial)
             });
         let foreign =
             sample.cross || sample.circle || sample.square || sample.options || sample.create;
@@ -1949,12 +1949,13 @@ fn dock_controller_row<'a>(
     } else {
         theme::MUTED
     };
-    let meta = if powering_off {
-        "Powering off".to_string()
-    } else if !row.connected {
-        "Disconnected".to_string()
+    let meta: Option<&str> = if powering_off {
+        Some("Powering off")
+    } else if !row.connected || row.state == "discharging" {
+        // The dimmed row/battery ring already says this; link icons are enough.
+        None
     } else {
-        format!("{} · {}", row.connection, row.state)
+        Some(row.state.as_str())
     };
     let selected = index
         == state
@@ -1969,10 +1970,10 @@ fn dock_controller_row<'a>(
             hint.alpha = fade;
             actions.push(hint);
         }
-        if row.show_power_off() {
+        if let Some(action) = row.bluetooth_action() {
             let mut hint = hold_hint(
                 FaceButton::Triangle,
-                "Power off",
+                action.label(),
                 state.triangle_progress,
                 state.triangle_armed_t,
                 state.triangle_held,
@@ -1995,33 +1996,57 @@ fn dock_controller_row<'a>(
     };
 
     let titles_w = (DOCK_MAX_W - DOCK_PEEK_W - DOCK_HINT_COL_W - 8.0).max(80.0);
-    let titles = container(
-        column![
-            text(text_fit::ellipsize_to_width(
-                row.display_name(),
-                18.0,
-                titles_w
-            ))
-            .size(18.0)
-            .color(theme::scale_alpha(title_color, fade))
-            .font(iced::Font {
-                weight: if selected {
-                    iced::font::Weight::Bold
-                } else {
-                    iced::font::Weight::Normal
-                },
-                ..iced::Font::default()
-            }),
-            text(text_fit::ellipsize_to_width(&meta, 13.0, titles_w))
+    let meta_active = theme::scale_alpha(if live { theme::INK } else { theme::MUTED }, fade);
+    let icon_count = if row.connected {
+        usize::from(row.links.has_usb()) + usize::from(row.links.has_bluetooth())
+    } else {
+        0
+    };
+    let icon_w = if icon_count == 0 {
+        0.0
+    } else {
+        icon_count as f32 * 12.0 + (icon_count as f32 - 1.0) * 4.0 + 5.0
+    };
+    let state_w = (titles_w - icon_w).max(40.0);
+    let has_icons = row.connected && icon_count > 0;
+    let mut meta_row = row![].spacing(5).align_y(Alignment::Center);
+    if has_icons {
+        meta_row = meta_row.push(crate::ui::link_icons::link_icons(
+            row.links,
+            12.0,
+            meta_active,
+        ));
+    }
+    if let Some(label) = meta {
+        meta_row = meta_row.push(
+            text(text_fit::ellipsize_to_width(label, 13.0, state_w))
                 .size(13.0)
                 .color(theme::scale_alpha(meta_color, fade)),
-        ]
-        .spacing(3)
-        .width(Fill),
-    )
-    .width(Fill)
-    .height(Length::Fixed(row_h))
-    .center_y(Fill);
+        );
+    }
+    let name = text(text_fit::ellipsize_to_width(
+        row.display_name(),
+        18.0,
+        titles_w,
+    ))
+    .size(18.0)
+    .color(theme::scale_alpha(title_color, fade))
+    .font(iced::Font {
+        weight: if selected {
+            iced::font::Weight::Bold
+        } else {
+            iced::font::Weight::Normal
+        },
+        ..iced::Font::default()
+    });
+    let mut titles_col = column![name].spacing(3).width(Fill);
+    if has_icons || meta.is_some() {
+        titles_col = titles_col.push(meta_row);
+    }
+    let titles = container(titles_col)
+        .width(Fill)
+        .height(Length::Fixed(row_h))
+        .center_y(Fill);
 
     let details = container(
         row![titles, hints]
@@ -3074,7 +3099,7 @@ mod tests {
     #[test]
     fn create_toggles_dock_and_moves_selection() {
         use crate::controller::model::{
-            Capabilities, Connection, ControllerKind, ControllerStatus, PowerState, Serial,
+            Capabilities, ControllerKind, ControllerStatus, Links, PowerState, Serial,
         };
         let row = ControllerRow::connected(
             &ControllerStatus {
@@ -3082,7 +3107,7 @@ mod tests {
                 kind: ControllerKind::DualSense,
                 serial: Serial::from("abc"),
                 product: "DualSense".into(),
-                connection: Connection::Bluetooth,
+                links: Links::BLUETOOTH,
                 percent: 80,
                 state: PowerState::Discharging,
                 capabilities: Capabilities::FULL,
@@ -3435,7 +3460,7 @@ mod tests {
     #[test]
     fn controller_dock_expands_then_collapses() {
         use crate::controller::model::{
-            Capabilities, Connection, ControllerKind, ControllerStatus, PowerState,
+            Capabilities, ControllerKind, ControllerStatus, Links, PowerState,
         };
         let row = ControllerRow::connected(
             &ControllerStatus {
@@ -3443,7 +3468,7 @@ mod tests {
                 kind: ControllerKind::DualSense,
                 serial: Serial::from("abc"),
                 product: "DualSense".into(),
-                connection: Connection::Bluetooth,
+                links: Links::BLUETOOTH,
                 percent: 80,
                 state: PowerState::Discharging,
                 capabilities: Capabilities::FULL,
@@ -3551,7 +3576,7 @@ mod tests {
     #[test]
     fn dock_stays_visible_under_settings_but_not_modals() {
         use crate::controller::model::{
-            Capabilities, Connection, ControllerKind, ControllerStatus, PowerState,
+            Capabilities, ControllerKind, ControllerStatus, Links, PowerState,
         };
         let row = ControllerRow::connected(
             &ControllerStatus {
@@ -3559,7 +3584,7 @@ mod tests {
                 kind: ControllerKind::DualSense,
                 serial: Serial::from("abc"),
                 product: "DualSense".into(),
-                connection: Connection::Bluetooth,
+                links: Links::BLUETOOTH,
                 percent: 80,
                 state: PowerState::Discharging,
                 capabilities: Capabilities::FULL,

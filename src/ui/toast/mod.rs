@@ -3,7 +3,7 @@
 pub mod machine;
 pub mod view;
 
-use crate::controller::model::Serial;
+use crate::controller::model::{Links, Serial};
 use crate::session::notify::NotifyEvent;
 use crate::ui::color::{BatterySpectrum, Rgb};
 use crate::ui::toast::machine::AfterToast;
@@ -21,6 +21,9 @@ pub enum ToastTrailing {
 pub struct ToastMessage {
     pub heading: String,
     pub body: String,
+    /// Links to render next to the heading; `None` when disconnected or for
+    /// non-controller cards (crash/startup/preview).
+    pub links: Option<Links>,
     /// Owning controller serial (default/empty for preview / crash cards). Coalescing key.
     pub serial: Serial,
     pub accent: Rgb,
@@ -62,6 +65,7 @@ impl ToastMessage {
         Self {
             heading: event.heading,
             body: event.body,
+            links: event.links,
             serial: event.serial,
             accent: spectrum.color_at_percent(percent),
             trailing: ToastTrailing::Percent { percent, eta },
@@ -74,6 +78,7 @@ impl ToastMessage {
         Self {
             heading: crate::platform::app_meta::DISPLAY_NAME.to_string(),
             body: "Toasts will appear here".to_string(),
+            links: None,
             serial: Serial::default(),
             accent: spectrum.color_at_percent(PERCENT),
             trailing: ToastTrailing::Percent {
@@ -94,6 +99,7 @@ impl ToastMessage {
                 crate::platform::app_meta::DISPLAY_NAME
             ),
             body: "Please send app.log from the data directory to the developers.".to_string(),
+            links: None,
             serial: Serial::default(),
             accent: ACCENT,
             trailing: ToastTrailing::Bug,
@@ -108,6 +114,7 @@ impl ToastMessage {
         Self {
             heading: format!("{} is running", crate::platform::app_meta::DISPLAY_NAME),
             body: "Right-click the tray icon for Settings.".to_string(),
+            links: None,
             serial: Serial::default(),
             accent: ACCENT,
             trailing: ToastTrailing::Check,
@@ -186,7 +193,9 @@ mod tests {
             .collect();
         assert_eq!(messages[0].percent(), 40);
         assert_eq!(messages[1].percent(), 85);
-        assert_ne!(messages[0].heading, messages[1].heading);
+        assert_eq!(messages[0].links, Some(Links::USB));
+        assert_eq!(messages[1].links, Some(Links::BLUETOOTH));
+        assert_ne!(messages[0].serial, messages[1].serial);
     }
 
     #[test]
@@ -208,11 +217,12 @@ mod tests {
 
     fn notify(serial: &str, body: &str, percent: u8) -> NotifyEvent {
         NotifyEvent {
-            heading: format!("DualSense ({serial})"),
+            heading: "DualSense".to_string(),
             body: body.to_string(),
             percent: Some(percent),
             serial: Serial::from(serial),
             state: PowerState::Discharging,
+            links: Some(Links::USB),
         }
     }
 

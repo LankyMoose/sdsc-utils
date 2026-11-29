@@ -13,7 +13,7 @@ use crate::controller::dualsense::battery::{LOW_BATTERY_PERCENT, dualsense_statu
 #[cfg(debug_assertions)]
 use crate::controller::known::KnownControllers;
 use crate::controller::model::Connection;
-use crate::controller::model::{ControllerStatus, PowerState, Serial};
+use crate::controller::model::{ControllerStatus, Links, PowerState, Serial};
 use std::time::Duration;
 
 pub const SERIAL_PREFIX: &str = "emu-";
@@ -61,44 +61,50 @@ pub fn serial_for(index: usize) -> Serial {
     Serial::from(format!("{SERIAL_PREFIX}{index}"))
 }
 
-fn pad(index: usize, percent: u8, connection: Connection) -> ControllerStatus {
+fn pad(index: usize, percent: u8, links: impl Into<Links>) -> ControllerStatus {
+    let links = links.into();
     dualsense_status(
         index,
         "DualSense",
-        connection,
+        links,
         serial_for(index),
         percent,
-        state_for(connection, percent),
+        state_for(links, percent),
     )
 }
 
-/// Charge state a pad reports on a given link at a given level.
+/// Charge state a pad reports for its proven links at a given level.
 ///
 /// The firmware has no independent "charging" switch: a pad on USB draws
 /// power (reporting `Complete` once it tops off), one on Bluetooth runs
-/// down. Deriving it keeps the emulator from describing combinations real
-/// hardware cannot be in — there is no such thing as a discharging USB pad
-/// or a charging Bluetooth one — so the UI exposes the link alone.
-pub fn state_for(connection: Connection, percent: u8) -> PowerState {
-    match connection {
-        Connection::Usb if percent >= 100 => PowerState::Complete,
-        Connection::Usb => PowerState::Charging,
-        Connection::Bluetooth => PowerState::Discharging,
+/// down. USB wins when both links are up. Deriving it keeps the emulator from
+/// describing combinations real hardware cannot be in — there is no such thing
+/// as a discharging USB pad or a charging Bluetooth one.
+pub fn state_for(links: impl Into<Links>, percent: u8) -> PowerState {
+    let links = links.into();
+    if links.has_usb() {
+        if percent >= 100 {
+            PowerState::Complete
+        } else {
+            PowerState::Charging
+        }
+    } else {
+        PowerState::Discharging
     }
 }
 
 /// Create a pad on the lowest free `emu-N` slot. Its charge state follows
-/// from the link.
+/// from the link(s).
 ///
 /// Starts **disconnected**: a fresh pad is remembered but not live, so it does
 /// not fire a connect toast or open Launcher until you switch it on.
-pub fn new_pad(fleet: &[EmulatedPad], percent: u8, connection: Connection) -> EmulatedPad {
+pub fn new_pad(fleet: &[EmulatedPad], percent: u8, links: impl Into<Links>) -> EmulatedPad {
     let taken: Vec<usize> = fleet.iter().map(|p| slot_of(p.serial().as_ref())).collect();
     let index = (1..=taken.len() + 1)
         .find(|n| !taken.contains(n))
         .unwrap_or(1);
     EmulatedPad {
-        status: pad(index, percent, connection),
+        status: pad(index, percent, links),
         connected: false,
         remembered: true,
     }
@@ -127,15 +133,15 @@ pub fn prune(fleet: Vec<EmulatedPad>) -> Vec<EmulatedPad> {
 /// and reconnecting here would fire connect toasts and open Launcher unbidden at
 /// boot. Each keeps its remembered level and link, so it resumes where it was
 /// left rather than at the `AddPad` default.
-pub fn rehydrate(remembered: &[(Serial, u8, Connection)]) -> Vec<EmulatedPad> {
+pub fn rehydrate(remembered: &[(Serial, u8, Links)]) -> Vec<EmulatedPad> {
     let mut fleet: Vec<EmulatedPad> = remembered
         .iter()
         .filter(|(serial, _, _)| is_emulated(serial.as_ref()))
-        .map(|(serial, percent, connection)| EmulatedPad {
+        .map(|(serial, percent, links)| EmulatedPad {
             // Number by the pad's own slot so the rebuilt fleet keeps the
             // identity its serial implies; `pad` re-derives charge state from
-            // the link (the remembered store persists no state).
-            status: pad(slot_of(serial.as_ref()), *percent, *connection),
+            // the links (the remembered store persists no state).
+            status: pad(slot_of(serial.as_ref()), *percent, *links),
             connected: false,
             // Only remembered pads are ever written to `controllers.json`, so
             // anything read back from it is remembered by construction.
@@ -174,19 +180,24 @@ pub fn update(
 pub fn set_percent(fleet: &[EmulatedPad], serial: &Serial, percent: u8) -> Vec<EmulatedPad> {
     update(fleet, serial, |p| {
         p.status.percent = percent;
-        p.status.state = state_for(p.status.connection, percent);
+        p.status.state = state_for(p.status.links, percent);
     })
 }
 
-/// Move a pad to a new link, re-deriving its charge state.
+/// Turn one link on or off, re-deriving the charge state.
 pub fn set_link(
     fleet: &[EmulatedPad],
     serial: &Serial,
-    connection: Connection,
+    link: Connection,
+    enabled: bool,
 ) -> Vec<EmulatedPad> {
     update(fleet, serial, |p| {
-        p.status.connection = connection;
-        p.status.state = state_for(connection, p.status.percent);
+        p.status.links = if enabled {
+            p.status.links.with(link)
+        } else {
+            p.status.links.without(link)
+        };
+        p.status.state = state_for(p.status.links, p.status.percent);
     })
 }
 
@@ -214,9 +225,9 @@ pub enum EmulatorCommand {
     /// Battery-level commit (shell drag preview stays local and debounced;
     /// only the settled value crosses IPC). Re-derives the charge state.
     PreviewPercent(Serial, u8),
-    /// Move the pad to a link — USB or Bluetooth. The charge state follows:
-    /// see [`state_for`].
-    SetConnection(Serial, Connection),
+    /// Turn a link on or off — USB and Bluetooth are independent. The charge
+    /// state follows: see [`state_for`].
+    SetLink(Serial, Connection, bool),
     /// Plug in / unplug — runs the real connect or disconnect path.
     SetConnected(Serial, bool),
     /// Keep the pad across restarts (the popup's remember pin). A pad that is
@@ -274,28 +285,27 @@ pub fn sync_remembered_emulated(
     changed
 }
 
-/// Next `(percent, connection, state)` for one analytics charge advance.
+/// Next `(percent, links, state)` for one analytics charge advance.
 ///
 /// Plugs the pad in at its current level; charging pads step up and land on
-/// `Complete` at 100.
-pub fn step_charge(pad: &ControllerStatus) -> (u8, Connection, PowerState) {
+/// `Complete` at 100. A BT-only pad gains USB (dual link) rather than losing
+/// its radio.
+pub fn step_charge(pad: &ControllerStatus) -> (u8, Links, PowerState) {
     let percent = if pad.state.is_discharging() {
         pad.percent
     } else {
         pad.percent.saturating_add(STEP_PERCENT).min(100)
     };
-    (
-        percent,
-        Connection::Usb,
-        state_for(Connection::Usb, percent),
-    )
+    let links = pad.links.with(Connection::Usb);
+    (percent, links, state_for(links, percent))
 }
 
-/// Next `(percent, connection, state)` for one analytics drain advance.
+/// Next `(percent, links, state)` for one analytics drain advance.
 ///
 /// Unplugs the pad at its current level; discharging pads step down to the
-/// low-battery floor.
-pub fn step_drain(pad: &ControllerStatus) -> (u8, Connection, PowerState) {
+/// low-battery floor. USB is removed; a pad with no BT falls back to a BT link
+/// so it remains a connected emulated pad.
+pub fn step_drain(pad: &ControllerStatus) -> (u8, Links, PowerState) {
     let percent = if pad.state.is_discharging() {
         pad.percent
             .saturating_sub(STEP_PERCENT)
@@ -303,7 +313,12 @@ pub fn step_drain(pad: &ControllerStatus) -> (u8, Connection, PowerState) {
     } else {
         pad.percent
     };
-    (percent, Connection::Bluetooth, PowerState::Discharging)
+    let links = if pad.links.has_bluetooth() {
+        pad.links.without(Connection::Usb)
+    } else {
+        Links::BLUETOOTH
+    };
+    (percent, links, state_for(links, percent))
 }
 
 #[cfg(test)]
@@ -461,13 +476,13 @@ mod tests {
         let next = update(&fleet, &Serial::from("emu-2"), |p| {
             p.status.percent = 33;
             p.status.state = PowerState::Complete;
-            p.status.connection = Connection::Bluetooth;
+            p.status.links = Links::BLUETOOTH;
             p.connected = true;
         });
         assert_eq!(next[0].status.percent, 50, "emu-1 untouched");
         assert_eq!(next[1].status.percent, 33);
         assert_eq!(next[1].status.state, PowerState::Complete);
-        assert_eq!(next[1].status.connection, Connection::Bluetooth);
+        assert_eq!(next[1].status.links, Links::BLUETOOTH);
         assert!(next[1].connected);
         // Unknown serial is a no-op.
         let untouched = update(&fleet, &Serial::from("nope"), |p| p.connected = true);
@@ -478,18 +493,18 @@ mod tests {
     #[test]
     fn charge_step_plugs_in_then_walks_up_to_complete() {
         let mut pad = first().status;
-        // Discharging pad plugs in at its current level.
-        let (percent, connection, state) = step_charge(&pad);
+        // Discharging pad plugs in at its current level; USB is added, BT stays.
+        let (percent, links, state) = step_charge(&pad);
         pad.percent = percent;
-        pad.connection = connection;
+        pad.links = links;
         pad.state = state;
-        assert_eq!(pad.connection, Connection::Usb);
+        assert_eq!(pad.links, Links::BOTH);
         assert_eq!((pad.percent, pad.state), (50, PowerState::Charging));
 
         for _ in 0..10 {
-            let (next_percent, next_connection, next_state) = step_charge(&pad);
+            let (next_percent, next_links, next_state) = step_charge(&pad);
             pad.percent = next_percent;
-            pad.connection = next_connection;
+            pad.links = next_links;
             pad.state = next_state;
             if pad.state == PowerState::Complete {
                 break;
@@ -503,20 +518,21 @@ mod tests {
     fn drain_step_unplugs_then_walks_down_to_the_floor() {
         let mut pad = first().status;
         pad.state = PowerState::Complete;
-        pad.connection = Connection::Usb;
+        pad.links = Links::USB;
         pad.percent = 100;
-        // Complete pad unplugs at its current level.
-        let (percent, connection, state) = step_drain(&pad);
-        assert_eq!(connection, Connection::Bluetooth);
+        // Complete pad unplugs at its current level; no BT means it falls back
+        // to a Bluetooth link so it remains a connected emulated pad.
+        let (percent, links, state) = step_drain(&pad);
+        assert_eq!(links, Links::BLUETOOTH);
         assert_eq!((percent, state), (100, PowerState::Discharging));
 
         pad.percent = percent;
-        pad.connection = connection;
+        pad.links = links;
         pad.state = state;
         for _ in 0..10 {
-            let (next_percent, next_connection, next_state) = step_drain(&pad);
+            let (next_percent, next_links, next_state) = step_drain(&pad);
             pad.percent = next_percent;
-            pad.connection = next_connection;
+            pad.links = next_links;
             pad.state = next_state;
             if pad.percent == LOW_BATTERY_PERCENT {
                 break;
@@ -541,8 +557,14 @@ mod tests {
         // Dropping back below the top puts it on charge again.
         let back = set_percent(&full, &Serial::from(PRIMARY_SERIAL), 95);
         assert_eq!(back[0].status.state, PowerState::Charging);
-        // A Bluetooth pad is discharging either way.
-        let bt = set_link(&back, &Serial::from(PRIMARY_SERIAL), Connection::Bluetooth);
+        // A pad with no USB link is discharging either way.
+        let bt = set_link(&back, &Serial::from(PRIMARY_SERIAL), Connection::Usb, false);
+        let bt = set_link(
+            &bt,
+            &Serial::from(PRIMARY_SERIAL),
+            Connection::Bluetooth,
+            true,
+        );
         let bt = set_percent(&bt, &Serial::from(PRIMARY_SERIAL), 100);
         assert_eq!(bt[0].status.state, PowerState::Discharging);
     }
@@ -556,13 +578,16 @@ mod tests {
             std::slice::from_ref(&pad),
             &Serial::from(PRIMARY_SERIAL),
             Connection::Usb,
+            true,
         );
+        assert_eq!(plugged[0].status.links, Links::BOTH);
         assert_eq!(plugged[0].status.state, PowerState::Charging);
-        // Level is untouched; only the link and what follows from it move.
+        // Level is untouched; only the links and what follows from them move.
         assert_eq!(plugged[0].status.percent, 60);
 
         let full = set_percent(&plugged, &Serial::from(PRIMARY_SERIAL), 100);
-        let unplugged = set_link(&full, &Serial::from(PRIMARY_SERIAL), Connection::Bluetooth);
+        let unplugged = set_link(&full, &Serial::from(PRIMARY_SERIAL), Connection::Usb, false);
+        assert_eq!(unplugged[0].status.links, Links::BLUETOOTH);
         assert_eq!(unplugged[0].status.state, PowerState::Discharging);
         assert_eq!(unplugged[0].status.percent, 100);
     }
@@ -573,8 +598,8 @@ mod tests {
         // live fleet; it must come back in the tab, and must not come back
         // plugged in (that would fire a connect toast at boot).
         let remembered = [
-            (Serial::from("emu-1"), 40, Connection::Bluetooth),
-            (Serial::from("emu-2"), 90, Connection::Usb),
+            (Serial::from("emu-1"), 40, Connection::Bluetooth.into()),
+            (Serial::from("emu-2"), 90, Connection::Usb.into()),
         ];
         let fleet = rehydrate(&remembered);
         assert_eq!(fleet.len(), 2);
@@ -584,12 +609,12 @@ mod tests {
             "nothing is published until switched on"
         );
 
-        // Level and link are remembered, not reset to the AddPad default.
+        // Level and links are remembered, not reset to the AddPad default.
         assert_eq!(fleet[0].status.percent, 40);
-        assert_eq!(fleet[0].status.connection, Connection::Bluetooth);
+        assert_eq!(fleet[0].status.links, Links::BLUETOOTH);
         assert_eq!(fleet[0].status.state, PowerState::Discharging);
         assert_eq!(fleet[1].status.percent, 90);
-        assert_eq!(fleet[1].status.connection, Connection::Usb);
+        assert_eq!(fleet[1].status.links, Links::USB);
         assert_eq!(fleet[1].status.state, PowerState::Charging);
     }
 
@@ -597,9 +622,9 @@ mod tests {
     fn rehydrate_ignores_real_hardware_and_orders_by_slot() {
         // Real hardware belongs to HID, not the emulator fleet.
         let remembered = [
-            (Serial::from("emu-10"), 50, Connection::Bluetooth),
-            (Serial::from("REAL-abc"), 50, Connection::Usb),
-            (Serial::from("emu-2"), 50, Connection::Bluetooth),
+            (Serial::from("emu-10"), 50, Connection::Bluetooth.into()),
+            (Serial::from("REAL-abc"), 50, Connection::Usb.into()),
+            (Serial::from("emu-2"), 50, Connection::Bluetooth.into()),
         ];
         let fleet = rehydrate(&remembered);
         let serials: Vec<&str> = fleet.iter().map(|p| p.serial().as_ref()).collect();

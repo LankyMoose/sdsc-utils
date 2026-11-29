@@ -11,7 +11,7 @@ use spectrum::{BAR_HEIGHT, HUE_HEIGHT, HueBar, SV_HEIGHT, SpectrumBar, SvSquare}
 
 #[cfg(debug_assertions)]
 #[cfg(debug_assertions)]
-use crate::controller::emulate::{self, EmulatedPad};
+use crate::controller::emulate::EmulatedPad;
 #[cfg(debug_assertions)]
 use crate::controller::model::{Connection, PowerState, Serial};
 use crate::games::steam::LAST_KNOWN_COMPATIBLE_STEAM_VERSION;
@@ -2564,17 +2564,29 @@ fn emulator_row<'a>(
         })
         .style(theme::toggle);
 
-    let meta = if pad.connected {
-        format!(
-            "{} · {}",
-            pad.status.connection.as_str(),
-            pad.status.state.as_str()
-        )
-    } else if pad.remembered {
-        "off".to_string()
-    } else {
-        "off · forgotten".to_string()
-    };
+    let mut meta_row: Row<'a, ConfigureMessage> =
+        row![].spacing(6).align_y(Alignment::Center).width(Fill);
+    if pad.connected {
+        meta_row = meta_row.push(crate::ui::link_icons::link_icons(
+            pad.status.links,
+            12.0,
+            theme::INK,
+        ));
+        if pad.status.state != PowerState::Discharging {
+            meta_row = meta_row.push(
+                text(pad.status.state.as_str())
+                    .size(theme::type_scale::META)
+                    .color(theme::DIM),
+            );
+        }
+    } else if !pad.remembered {
+        meta_row = meta_row.push(
+            text("forgotten")
+                .size(theme::type_scale::META)
+                .color(theme::DIM)
+                .width(Fill),
+        );
+    }
 
     let chevron_serial = serial.clone();
     // The switch and the chevron sit *beside* the header button rather than
@@ -2591,10 +2603,7 @@ fn emulator_row<'a>(
                         theme::DIM
                     })
                     .width(Length::Fixed(64.0)),
-                text(meta)
-                    .size(theme::type_scale::META)
-                    .color(theme::DIM)
-                    .width(Fill),
+                meta_row,
                 text(format!("{}%", pad.status.percent))
                     .size(theme::type_scale::BODY)
                     .color(theme::MUTED),
@@ -2718,26 +2727,39 @@ fn battery_row<'a>(
     Column::with_children(rows).spacing(12).width(Fill).into()
 }
 
-/// The pad's link, and the charge state that follows from it.
-///
-/// Only the link is a control: USB charges (reporting `Complete` once topped
-/// off), Bluetooth runs down. A separate charge-state picker would let the
-/// emulator describe states real hardware cannot be in.
+/// The pad's links. USB and Bluetooth are independent: a real pad can be
+/// attached over both at once. The charge state follows from USB presence
+/// (`Charging`/`Complete`), else `Discharging`.
 #[cfg(debug_assertions)]
 fn connection_row<'a>(pad: &EmulatedPad) -> Element<'a, ConfigureMessage> {
     let mut options = Vec::new();
-    for option in [Connection::Usb, Connection::Bluetooth] {
+    for link in [Connection::Usb, Connection::Bluetooth] {
         let serial = pad.serial().clone();
-        let derived = emulate::state_for(option, pad.status.percent);
+        let enabled = pad.status.links.contains(link);
+        let source = if link == Connection::Usb {
+            svg_icon::USB_SVG
+        } else {
+            svg_icon::BLUETOOTH_SVG
+        };
+        let icon = svg(svg::Handle::from_memory(source.as_bytes()))
+            .width(Length::Fixed(14.0))
+            .height(Length::Fixed(14.0))
+            .style(move |_theme, _status| svg::Style {
+                color: Some(if enabled { theme::INK } else { theme::DIM }),
+            });
         options.push(
             column![
-                button(text(option.as_str()).size(12.0))
-                    .padding([6, 10])
-                    .on_press(ConfigureMessage::Emulator(EmulatorCommand::SetConnection(
-                        serial, option,
-                    )))
-                    .style(theme::chip(option == pad.status.connection)),
-                text(power_state_label(derived))
+                button(
+                    row![icon, text(link.as_str()).size(12.0)]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                )
+                .padding([6, 10])
+                .on_press(ConfigureMessage::Emulator(EmulatorCommand::SetLink(
+                    serial, link, !enabled,
+                )))
+                .style(theme::chip(enabled)),
+                text(if enabled { "on" } else { "off" })
                     .size(10.0)
                     .color(theme::DIM),
             ]
@@ -2746,7 +2768,7 @@ fn connection_row<'a>(pad: &EmulatedPad) -> Element<'a, ConfigureMessage> {
             .into(),
         );
     }
-    segmented_row("Link", options)
+    segmented_row("Links", options)
 }
 
 /// Battery-analytics actions for one pad.
@@ -2795,16 +2817,6 @@ fn analytics_block<'a>(pad: &EmulatedPad) -> Element<'a, ConfigureMessage> {
 #[cfg(debug_assertions)]
 const MAX_EMU_LEVEL: u8 = 10;
 
-#[cfg(debug_assertions)]
-fn power_state_label(state: PowerState) -> &'static str {
-    match state {
-        PowerState::Discharging => "Discharging",
-        PowerState::Charging => "Charging",
-        PowerState::Complete => "Full",
-        _ => "Other",
-    }
-}
-
 /// Label above a row of exclusive choice chips.
 #[cfg(debug_assertions)]
 fn segmented_row<'a>(
@@ -2831,6 +2843,8 @@ fn segmented_row<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(debug_assertions)]
+    use crate::controller::emulate;
 
     #[test]
     fn sidebar_groups_debug_sections_last_in_debug_builds_only() {

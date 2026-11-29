@@ -192,8 +192,35 @@ impl DeviceSession {
         let include_usb = self.prefs.home_auto_open.includes_usb();
         let mut events = Vec::new();
         let mut presence_edge: Option<(bool, bool)> = None;
+        // Close only when every pad is gone; a BT→USB switch or a radio drop
+        // with the cable still attached must not yank Home away.
+        let mut raw_all_gone = false;
         if controllers_changed {
             let previous = std::mem::replace(&mut self.controllers, controllers);
+            for next in &self.controllers {
+                match previous.iter().find(|prev| prev.serial == next.serial) {
+                    Some(prev) if prev.links != next.links => {
+                        crate::controller::hid::diag::diag_info(format!(
+                            "ui-diag: links serial={} usb={} bt={} state={}",
+                            next.serial,
+                            u8::from(next.links.has_usb()),
+                            u8::from(next.links.has_bluetooth()),
+                            next.state.as_str()
+                        ));
+                    }
+                    None => {
+                        crate::controller::hid::diag::diag_info(format!(
+                            "ui-diag: links serial={} usb={} bt={} state={} (new)",
+                            next.serial,
+                            u8::from(next.links.has_usb()),
+                            u8::from(next.links.has_bluetooth()),
+                            next.state.as_str()
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            raw_all_gone = !previous.is_empty() && self.controllers.is_empty();
             let prev_present = has_home_presence(&previous, include_usb);
             let next_present = has_home_presence(&self.controllers, include_usb);
             presence_edge = Some((prev_present, next_present));
@@ -225,21 +252,29 @@ impl DeviceSession {
                     .controllers_nonempty_since
                     .map(|since| ctx.now.saturating_duration_since(since));
                 self.controllers_nonempty_since = None;
-                let skip = take_skip_connect_cooldown(&mut self.skip_next_connect_cooldown);
-                match connect_cooldown_on_empty(skip, stretch, MIN_CONNECT_STRETCH) {
-                    ConnectCooldownDecision::SkipIntentional => {
-                        crate::controller::hid::diag::diag_info(
-                            "ui-diag: skip connect cooldown (intentional power-off)",
-                        );
-                    }
-                    ConnectCooldownDecision::SkipShortArrival => {
-                        crate::controller::hid::diag::diag_info(
-                            "ui-diag: skip connect cooldown (short arrival)",
-                        );
-                    }
-                    ConnectCooldownDecision::Arm => {
-                        self.launcher_connect_cooldown_until =
-                            Some(ctx.now + LAUNCHER_CONNECT_COOLDOWN);
+                if !self.controllers.is_empty() {
+                    // A pad is still present (e.g. BT dropped, USB remains):
+                    // this is not a 0→1 gap, so don't poison the next open.
+                    crate::controller::hid::diag::diag_info(
+                        "ui-diag: skip connect cooldown (pad remains on another link)",
+                    );
+                } else {
+                    let skip = take_skip_connect_cooldown(&mut self.skip_next_connect_cooldown);
+                    match connect_cooldown_on_empty(skip, stretch, MIN_CONNECT_STRETCH) {
+                        ConnectCooldownDecision::SkipIntentional => {
+                            crate::controller::hid::diag::diag_info(
+                                "ui-diag: skip connect cooldown (intentional power-off)",
+                            );
+                        }
+                        ConnectCooldownDecision::SkipShortArrival => {
+                            crate::controller::hid::diag::diag_info(
+                                "ui-diag: skip connect cooldown (short arrival)",
+                            );
+                        }
+                        ConnectCooldownDecision::Arm => {
+                            self.launcher_connect_cooldown_until =
+                                Some(ctx.now + LAUNCHER_CONNECT_COOLDOWN);
+                        }
                     }
                 }
             }
@@ -295,11 +330,11 @@ impl DeviceSession {
             });
         }
 
-        if let Some((prev_present, next_present)) = presence_edge {
+        if let Some((_prev_present, next_present)) = presence_edge {
             if !next_present {
                 self.auto_open_pending = false;
                 effects.push(SessionEffect::ClearHomeLatch);
-                if should_auto_close_home(prev_present, next_present, ctx.home_visible) {
+                if raw_all_gone && ctx.home_visible {
                     effects.push(SessionEffect::CloseHome);
                 }
             } else if want_auto_open && !connect_toast_queued {
@@ -373,7 +408,7 @@ pub fn controllers_equivalent(a: &[ControllerStatus], b: &[ControllerStatus]) ->
         x.serial == y.serial
             && x.percent == y.percent
             && x.state == y.state
-            && x.connection == y.connection
+            && x.links == y.links
             && x.product == y.product
     })
 }
@@ -394,7 +429,7 @@ fn is_emulated_serial(serial: &str) -> bool {
 mod tests {
     use super::*;
     use crate::controller::dualsense::battery::dualsense_status;
-    use crate::controller::model::{Connection, PowerState};
+    use crate::controller::model::{Connection, Links, PowerState};
     use crate::persist::prefs::HomeAutoOpen;
 
     fn bt_pad(serial: &str) -> ControllerStatus {
@@ -577,6 +612,44 @@ mod tests {
         );
         assert!(session.controllers.is_empty());
         assert!(!session.has_poll_misses());
+    }
+
+    #[test]
+    fn bluetooth_drop_with_usb_remaining_keeps_home_open() {
+        let mut session = session_with(HomeAutoOpen::Bluetooth);
+        let dual = ControllerStatus {
+            links: Links::BOTH,
+            ..bt_pad("aa")
+        };
+        let _ = session.apply_controllers(vec![dual], ctx(true));
+
+        // Radio down, cable still attached: the pad is still usable, so Home
+        // must not be yanked away.
+        let usb = ControllerStatus {
+            links: Links::USB,
+            state: PowerState::Charging,
+            ..bt_pad("aa")
+        };
+        let effects = session.apply_controllers(vec![usb], ctx(true));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, SessionEffect::CloseHome)),
+            "USB link still present, got {effects:?}"
+        );
+        assert!(
+            !session.cooldown_active(Instant::now()),
+            "BT→USB must not arm the ghost-flap cooldown"
+        );
+
+        // Actually gone: close as before.
+        let effects = session.apply_controllers(Vec::new(), ctx(true));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, SessionEffect::CloseHome)),
+            "last pad gone must close Home, got {effects:?}"
+        );
     }
 
     #[test]

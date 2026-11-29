@@ -1123,12 +1123,14 @@ impl App {
         let Some(row) = self.home_state.controller_selected() else {
             return Task::none();
         };
-        if !row.show_power_off() {
+        let Some(action) = row.bluetooth_action() else {
             return Task::none();
-        }
+        };
         let serial = row.serial.clone();
         self.play_ui_cue(crate::platform::ui_sound::UiSoundKind::Hold);
-        self.home_state.powering_off = Some(serial.clone());
+        if !action.is_link_only() {
+            self.home_state.powering_off = Some(serial.clone());
+        }
         self.power_off(&serial);
         Task::none()
     }
