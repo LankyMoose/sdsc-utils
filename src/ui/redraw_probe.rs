@@ -5,11 +5,9 @@
 //! per window. Wraps every window root in debug builds only.
 
 use crate::platform::redraw_stats;
-use iced::advanced::Shell;
-use iced::advanced::layout::{self, Layout};
-use iced::advanced::renderer;
 use iced::advanced::widget::{self, Tree, Widget, tree};
-use iced::{Element, Event, Rectangle, Size, mouse, window};
+use iced::advanced::{Clipboard, Shell, layout, overlay, renderer};
+use iced::{Element, Event, Rectangle, Size, Vector, mouse, window};
 
 pub fn probe<'a, Message: 'a>(
     id: window::Id,
@@ -18,12 +16,16 @@ pub fn probe<'a, Message: 'a>(
     Probe { id, content }.into()
 }
 
-struct Probe<'a, Message> {
+struct Probe<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer> {
     id: window::Id,
-    content: Element<'a, Message>,
+    content: Element<'a, Message, Theme, Renderer>,
 }
 
-impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Probe<'_, Message> {
+impl<Message, Theme, Renderer> Widget<Message, Theme, Renderer>
+    for Probe<'_, Message, Theme, Renderer>
+where
+    Renderer: iced::advanced::Renderer,
+{
     fn tag(&self) -> tree::Tag {
         tree::Tag::stateless()
     }
@@ -47,7 +49,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Probe<'_, Message
     fn layout(
         &mut self,
         tree: &mut Tree,
-        renderer: &iced::Renderer,
+        renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
         self.content
@@ -59,10 +61,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Probe<'_, Message
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: layout::Layout<'_>,
         cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
-        clipboard: &mut dyn iced::advanced::Clipboard,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
@@ -84,10 +86,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Probe<'_, Message
     fn draw(
         &self,
         tree: &Tree,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
+        renderer: &mut Renderer,
+        theme: &Theme,
         style: &renderer::Style,
-        layout: Layout<'_>,
+        layout: layout::Layout<'_>,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
@@ -105,10 +107,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Probe<'_, Message
     fn mouse_interaction(
         &self,
         tree: &Tree,
-        layout: Layout<'_>,
+        layout: layout::Layout<'_>,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
-        renderer: &iced::Renderer,
+        renderer: &Renderer,
     ) -> mouse::Interaction {
         self.content.as_widget().mouse_interaction(
             &tree.children[0],
@@ -122,18 +124,80 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Probe<'_, Message
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &iced::Renderer,
+        layout: layout::Layout<'_>,
+        renderer: &Renderer,
         operation: &mut dyn widget::Operation,
     ) {
         self.content
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
     }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: layout::Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        // Transparent wrapper: child overlays (`Float` pressed glyphs, strip
+        // travel, position-bar exits, tooltips) must reach the renderer.
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
 }
 
-impl<'a, Message: 'a> From<Probe<'a, Message>> for Element<'a, Message> {
-    fn from(value: Probe<'a, Message>) -> Self {
-        Element::new(value)
+impl<'a, Message, Theme, Renderer> From<Probe<'a, Message, Theme, Renderer>>
+    for Element<'a, Message, Theme, Renderer>
+where
+    Message: 'a,
+    Theme: 'a,
+    Renderer: iced::advanced::Renderer + 'a,
+{
+    fn from(value: Probe<'a, Message, Theme, Renderer>) -> Self {
+        Self::new(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::advanced::widget::Tree;
+    use iced::widget::{Float, text};
+    use iced::{Element, Size, Vector};
+
+    /// The probe is a transparent window wrapper. If it does not forward
+    /// child overlays, every `Float` in the app (pressed hint glyphs, strip
+    /// travel, position-bar exits) silently disappears while floating.
+    #[test]
+    fn probe_forwards_float_overlays() {
+        let content: Element<'_, (), iced::Theme, ()> = Float::new(text("x")).scale(1.1).into();
+        let mut probe: Element<'_, (), iced::Theme, ()> = Probe {
+            id: window::Id::unique(),
+            content,
+        }
+        .into();
+        let mut tree = Tree::new(&probe);
+        let node = layout::Node::new(Size::new(32.0, 32.0));
+        let viewport = Rectangle::with_size(Size::new(200.0, 200.0));
+        assert!(
+            probe
+                .as_widget_mut()
+                .overlay(
+                    &mut tree,
+                    layout::Layout::new(&node),
+                    &(),
+                    &viewport,
+                    Vector::ZERO,
+                )
+                .is_some(),
+            "the window probe must forward child overlays"
+        );
     }
 }
