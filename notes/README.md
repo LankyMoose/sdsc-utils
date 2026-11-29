@@ -41,7 +41,7 @@ task spans subsystems, read each matching contract.
 
 | Note | Status |
 |---|---|
-| [browser-frame-shell-reveal.md](work/browser-frame-shell-reveal.md) | Open: CEF frame wake + first-visible shell reveal gate. |
+| [browser-frame-shell-reveal.md](work/browser-frame-shell-reveal.md) | Partially landed: BF-1 + reveal gate; remaining Windows compositor/pixel proof. |
 | [browser-home-pivot.md](work/browser-home-pivot.md) | In progress: Store/optional-package DLC and packaging. |
 | [browser-security-phase3.md](work/browser-security-phase3.md) | Deferred: cosmetic filtering, list updates, decision UI, safe browsing. |
 | [hot-enumeration-freeze.md](work/hot-enumeration-freeze.md) | Mitigated/latent: second-pad discovery while input is hot. |

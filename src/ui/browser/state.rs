@@ -1108,6 +1108,27 @@ mod tests {
     }
 
     #[test]
+    fn close_outcome_resets_the_final_tab_and_keeps_a_next_for_others() {
+        let mut panel = panel();
+        assert_eq!(
+            panel.tab_close_outcome(crate::browser::engine::TabId::BOOT),
+            TabCloseOutcome::ResetDefault
+        );
+
+        let (second, _) = panel.create_tab("https://b.test/".to_string());
+        assert_eq!(
+            panel.tab_close_outcome(second),
+            TabCloseOutcome::Closed {
+                next: crate::browser::engine::TabId::BOOT
+            }
+        );
+        assert_eq!(
+            panel.tab_close_outcome(crate::browser::engine::TabId(999)),
+            TabCloseOutcome::Rejected
+        );
+    }
+
+    #[test]
     fn closing_a_dormant_tab_does_not_detach_its_neighbor() {
         let saved = crate::browser::tabs::SavedTabs {
             tabs: vec![

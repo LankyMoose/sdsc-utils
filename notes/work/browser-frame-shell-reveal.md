@@ -1,7 +1,7 @@
 # Work order: browser frame cadence + shell reveal presentation
 
-**Status:** open · Investigation complete 2026-11-28; no source changes yet.
-**Last verified:** 2026-11-30 (`ea74ac7`) · **Baseline:** `60c943a`
+**Status:** partially landed (`88768a5`) · **Last verified:** 2026-11-30 (`8e0d7f5`)
+**Baseline:** `60c943a` (investigation) · **Landed:** `88768a5` (2026-11-28)
 **When to read:** fixing Browser frame cadence with an idle cursor, or a
 first-visible PS frame that shows a settled pose before the entrance.
 **Contracts:** [browser.md](../agent/browser.md),
@@ -9,6 +9,26 @@ first-visible PS frame that shows a settled pose before the entrance.
 [testing.md](../agent/testing.md).
 **Out of scope:** phase 3 security, ad filtering, tab-state refactors, unrelated
 shell feedback.
+
+## Current state
+
+Landed in `88768a5`:
+
+- **BF-1:** `EngineEvent::FrameReady` wakes the UI on CEF paints;
+  `qa_idle_redraw.py` asserts an animated page presents at display rate.
+- **RV-2:** generation-tagged `ShellRedraw`, hidden render state, draw epoch,
+  one entrance-clock start at arm, and the pre-arm/stale-generation tests.
+- **QA:** repeated-PS QA asserts `source=redraw`, matching generation, and
+  `draw_epoch > arm_draw`.
+
+Remaining:
+
+- If hardware still shows the stale composited surface after the gate, add one
+  Windows compositor flush/cloak step around `show_shell_at_cover` (e.g.
+  `DwmFlush` after paint, before the cover move). Exact placement is not
+  settled.
+- Add a first-visible **pixel** capture; the current QA is log-derived and
+  cannot prove what was composited.
 
 ## 1. Symptoms
 
@@ -20,7 +40,10 @@ shell feedback.
    `qa_browser_grid.py` pass because they assert handler-computed values, not
    the presented frame.
 
-## 2. Findings (investigation, do not re-derive)
+## 2. Findings (pre-`88768a5`, historical)
+
+These describe the tree at the time of the investigation. Keep them for
+rationale; do not treat the line refs as current code.
 
 ### BF: CEF paints do not wake the UI
 
@@ -105,7 +128,11 @@ shell feedback.
 
 ## 4. Work items
 
-### BF-1 - CEF frame-ready wake
+### BF-1 - CEF frame-ready wake — landed (`88768a5`)
+
+Landed: `EngineEvent::FrameReady`, the `frame_ready_should_wake` guard, and the
+animated-page display-rate assertion in `qa_idle_redraw.py`. The checklist below
+is the landed design, kept for reference.
 
 - Files: `src/browser/cef_backend.rs` (`on_paint`, `TabContext`),
   `src/browser/engine.rs` (`EngineEvent`), `src/app/launcher.rs`
@@ -124,7 +151,11 @@ shell feedback.
 - Unit test: a slot write + `FrameReady` path requests an invalidation; a
   background tab does not.
 
-### RV-2 - reveal epoch and drawn-frame gate
+### RV-2 - reveal epoch and drawn-frame gate — mostly landed (`88768a5`)
+
+Landed: generation-tagged `ShellRedraw`, hidden render state, draw epoch,
+one entrance-clock start at arm, and the pre-arm/stale-generation tests.
+Remaining: the Windows compositor flush/cloak contingency and a pixel proof.
 
 - Files: `src/app/shell.rs`, `src/app/mod.rs` (messages/subscription),
   `src/ui/home/mod.rs` (`ShellAnim`/`ShellFrame`), `src/ui/layout.rs`.
@@ -160,7 +191,11 @@ shell feedback.
 - Unit test: after an exit completes and the window is hidden, the last view
   built for the shell uses the hidden pose, not `full`.
 
-### QA-1 - prove the actual contracts
+### QA-1 - prove the actual contracts — partially landed (`88768a5`)
+
+Landed: browser animated-page rate assertion and the shell
+generation/draw-epoch assertions. Remaining: a first-visible pixel capture; the
+current shell check is still log-derived.
 
 - Files: `scripts/qa_browser_grid.py`, `scripts/qa_idle_redraw.py`, plus a
   small new animated-page QA if needed.
@@ -179,16 +214,23 @@ shell feedback.
 
 ## 5. Acceptance
 
+Landed:
+
 - Browser animation presents at display rate with no cursor movement or input,
   and the static idle page still does not spin.
-- Repeated PS open/close never presents a settled frame before the entrance;
-  every present is for a frame drawn after that show's arm, its generation
-  matches, and the warm hidden surface holds the hidden pose.
+- Repeated PS open/close rejects pre-arm/stale generations; the warm hidden
+  surface holds the hidden pose.
 - No new global timer, subscription, window, or IPC process. One shell HWND
   and one backdrop owner preserved.
-- `cargo fmt --all -- --check`, debug/release clippy, all tests, debug/release
-  builds, and the UI-only 1.89 MSRV check pass.
+- Debug/release clippy, tests, builds, and the UI-only 1.89 MSRV check pass.
 - Browser grid/flows/actions/popup QA and OSK/idle QA pass offscreen.
+
+Remaining:
+
+- A first-visible pixel capture proves the composited entrance frame. The
+  current shell QA only proves the generation/draw-epoch log contract.
+- If hardware still shows a stale surface after the gate, add the Windows
+  compositor flush/cloak step and re-verify.
 
 ## 6. Verification
 
@@ -212,8 +254,8 @@ python scripts/qa_idle_redraw.py --scenario browser --assert
   subscription.
 - Do not remove the 500 ms cursor tick; it owns pointer hiding, not page paint.
 - Do not let a background tab or hidden shell wake the visible page.
-- Do not present on fallback/stale generation; keep the 300 ms focus fallback
-  as a safety net only.
+- Do not present on fallback/stale generation; keep the 250 ms present and
+  300 ms focus fallbacks as safety nets only.
 - Do not let `None` mean `full` for a hidden/closed shell; that is the stale
   settled-frame bug.
 - Preserve the warm HWND, topmost/foreground fallback, reduced motion, and
@@ -221,7 +263,7 @@ python scripts/qa_idle_redraw.py --scenario browser --assert
 - Keep changes confined to the files above; no security, tab-model, or adblock
   work in this pass.
 
-## 8. References
+## 8. References (pre-fix line numbers)
 
 - `src/browser/cef_backend.rs:867` - `on_paint` writes `FrameSlot` only.
 - `src/browser/engine.rs:297` / `648` - dead `Frame` event and emit path.

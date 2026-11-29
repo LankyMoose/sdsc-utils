@@ -133,16 +133,18 @@ and tabs card rects interpolate on the same draw-time clock as the FLIP.
   tab is never reordered by being entered.
 - The row reserves a 9 px scrollbar lane (6 px bar) so overflow never reflows
   the cards or bookmark strip. There is **no pagination and no L1/R1 paging**.
-- **Closing a tab keeps the selected index** (`focus_after_close`): the next
-  card slides into the freed slot; closing the last card selects the new last;
-  closing the final tab resets it to the default page and stays in the tabs
-  view. Zero tabs are not allowed.
-- **One cue per action.** Every real close owns one `Action`; the final-tab
-  reset owns one `Nav`. The domain `close_browser_tab` is silent and returns a
-  `TabCloseOutcome`; the caller owns the cue. Boundary moves, empty bookmark
-  menus, and no-op actions are silent. Plus-card/new-tab and bookmark navigation
-  already cue from the open/navigate call, so their grid close is silent.
-  Selecting a card cues at the FLIP start; the late activation is silent.
+- **Closing a tab keeps the selected slot/index** (`focus_after_close`), not
+  necessarily the same logical tab: the next card slides into the freed slot;
+  closing the last card selects the new last; closing the final tab resets it to
+  the default page and stays in the tabs view. A background close leaves focus
+  untouched. Zero tabs are not allowed.
+- **Cue ownership follows [navigation.md](navigation.md).** For tabs: every real
+  close owns one `Action`; the final-tab reset owns one `Nav`. The domain
+  `close_browser_tab` is silent and returns a `TabCloseOutcome`; the caller owns
+  the cue. Boundary moves, empty bookmark menus, and no-op actions are silent.
+  Plus-card/new-tab and bookmark navigation already cue from the open/navigate
+  call, so their grid close is silent. Selecting a card cues at the FLIP start;
+  the late activation is silent.
 - **Focus:** D-pad and left stick move card focus through the shared
   `NavDispatcher` (per-pad `NavBank` + clamp-only `NavList`; MENU deadzone,
   repeat, neutral grace, arming). Right stick is excluded from focus. The grid's
@@ -288,6 +290,11 @@ python scripts/qa_osk_visual.py          # full-width OSK card + focus
 ```
 
 All are offscreen/quiet with real input locked; inspect the PNGs they print.
+
+Known coverage gap: `close_outcome_resets_the_final_tab_and_keeps_a_next_for_others`
+covers the final-tab `ResetDefault` outcome and `qa_browser_grid.py` asserts one
+cue for real closes, but the final reset's actual navigation to
+`BROWSER_DEFAULT_URL` is not asserted end-to-end.
 
 ## Do not regress
 

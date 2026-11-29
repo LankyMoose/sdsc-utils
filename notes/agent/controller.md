@@ -85,8 +85,14 @@ link.
   Linux mid-point formula: step 0 → 5%, step 9 → 95%, step 10/full → 100%.
   Windows may report different percentages; the mapping is fixed.
 - Lightbar color is Blue → Purple → Red as battery drops; reapply on change
-  (new pad / color-bucket flip) plus a slow ~30 s backstop. Low-battery pulse
-  (orange) at ≤5% while discharging.
+  (new pad / color-bucket flip) plus a slow ~30 s backstop.
+- **Low-battery pulse** uses the separate warning color `LOW_BATTERY_ORANGE`
+  (not the battery spectrum). It runs while
+  `ControllerStatus::is_low_battery(prefs.low_battery_percent)` is true:
+  discharging only, default 5%, configurable 5–35%. Pulse/restore writes bypass
+  `ClaimStore::note_applied` so the warning color is never treated as canonical;
+  restore uses `SpectrumService::color_at(percent)`. The default spectrum's low
+  end is already near red, so changing the pulse to red needs a visibility check.
 - On Windows BT, lightbar writes use the interrupt path; `transport=control`
   was a silent no-op on the observed hardware. Skip `LIGHT_OUT` while
   `steam.exe` is running; try every DualSense HID collection for the serial;
@@ -177,6 +183,8 @@ Manual matrix:
 - Power off one of several pads: siblings stay in `live_pads`/nav snapshot.
 - Emulator: add/forget/restart; disconnected pad does not toast; battery edit
   debounce/cancel; USB/BT toggles re-derive state.
+- Low-battery pulse: no automated RGB assertion; verify visually on a
+  discharging pad and check `lightbar write failed` in `app.log`.
 
 Log tokens: `hid-diag: links`, `link proof`, `link absent`, `link upgrade`,
 `live silence`, `sample short`, `rumble`, `power-off drop`,

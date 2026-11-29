@@ -10,7 +10,8 @@ hosting, or screen transitions.
 **Deep detail:** [launcher-immersive.md](../reference/launcher-immersive.md),
 [toast-troubleshooting.md](../reference/toast-troubleshooting.md)
 **Open work:** [browser-frame-shell-reveal.md](../work/browser-frame-shell-reveal.md)
-(reveal/frame gate), [ui-refresh.md](../work/ui-refresh.md) (theme phases)
+(remaining compositor/pixel proof), [ui-refresh.md](../work/ui-refresh.md)
+(theme phases)
 
 ## The one-window model
 
@@ -31,12 +32,13 @@ HWND**. `src/app/shell.rs` owns the window; `home_window` / `browser_window` /
   own pad bank; do not let a lower screen see presses.
 - The shell is **topmost in every mode while visible**. Raw show/hide bypasses
   winit's visible flag, so the present pass uses the Win32
-  `force_shell_foreground` (not `window::gain_focus`). A 300 ms fallback
-  re-presents/re-focuses if the 32 ms offscreen-prime present was lost. Do not
-  remove the fallback or revert to `gain_focus`.
+  `force_shell_foreground` (not `window::gain_focus`). A 250 ms lost-present
+  fallback re-presents, and a 300 ms focus fallback re-focuses. Do not remove
+  either fallback or revert to `gain_focus`.
 - Keep the **warm HWND**. A hidden shell must hold its hidden/exit pose, never
-  fall back to a settled `full` pose in the warm surface. This is the
-  first-visible-frame bug tracked in
+  fall back to a settled `full` pose in the warm surface. The generation gate,
+  draw epoch, and hidden render state landed in `88768a5`; the remaining
+  Windows compositor/pixel-proof work is tracked in
   [browser-frame-shell-reveal.md](../work/browser-frame-shell-reveal.md).
 
 Do not reintroduce a window per screen, a second backdrop owner, or a second
@@ -152,7 +154,8 @@ The toast is part of the shell surface contract, not a separate window stack.
 - Home settings dropdowns are overlays: opening one must not move any row or
   the card. Reuse the Launcher settings overlay/geometry pattern.
 - The first visible shell frame must be the entrance pose; a redraw queued
-  before the reveal arm must not satisfy the gate. Track this in
+  before the reveal arm must not satisfy the gate. The gate/draw-epoch/hidden
+  state landed in `88768a5`; the remaining compositor/pixel proof is in
   [browser-frame-shell-reveal.md](../work/browser-frame-shell-reveal.md).
 
 ## Verification
@@ -175,7 +178,8 @@ python scripts/qa_idle_redraw.py --scenario launcher --assert
 - One shell HWND, one backdrop owner, no per-screen windows.
 - PS release-only semantics (`ChordReleaseDetector` + `consume_ps_release`);
   a held sample can never toggle a screen.
-- 300 ms focus fallback and `force_shell_foreground` for the shell.
+- 250 ms present + 300 ms focus fallbacks and `force_shell_foreground` for the
+  shell.
 - Warm hidden surface holds the hidden/exit pose, not a settled frame.
 - Toast topmost/raise-last rules, event-driven raises, one HWND, no second
   toast thread.
