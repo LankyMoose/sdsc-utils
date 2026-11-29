@@ -622,6 +622,10 @@ pub(crate) fn resolve_shell_frame(
     if hidden {
         return crate::ui::home::ShellFrame::hidden();
     }
+    #[cfg(debug_assertions)]
+    if let Some(frame) = crate::ui::home::forced_shell_frame(reduced) {
+        return frame;
+    }
     anim.map(|anim| anim.frame(now, reduced))
         .unwrap_or_else(crate::ui::home::ShellFrame::full)
 }

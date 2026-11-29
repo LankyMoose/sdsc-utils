@@ -498,8 +498,15 @@ impl super::App {
                 return Task::none();
             }
         }
-        let wants_browser =
-            self.replay.as_ref().and_then(|plan| plan.peek_app()) == Some("browser");
+        let shot_target = self
+            .replay
+            .as_ref()
+            .and_then(|plan| plan.peek_params())
+            .and_then(|params| params.get("target"))
+            .and_then(serde_json::Value::as_str);
+        let wants_browser = self.replay.as_ref().and_then(|plan| plan.peek_app())
+            == Some("browser")
+            && !shot_target.is_some_and(|target| target != "browser");
         let screen_step = self
             .replay
             .as_ref()
@@ -641,6 +648,17 @@ impl super::App {
         title_before: u64,
     ) -> Option<Task<Message>> {
         use crate::app::browser::ReplayWait;
+        // QA knob: `{"settle": false}` skips this step's gate so a following
+        // `screenshot` can catch a shell entrance mid-flight
+        // (`SDSC_DEBUG_SHELL_PROGRESS` freezes the pose deterministically).
+        if step
+            .params
+            .get("settle")
+            .and_then(serde_json::Value::as_bool)
+            == Some(false)
+        {
+            return None;
+        }
         let now = Instant::now();
         let action = step.action.as_str();
         let button = step
@@ -1296,19 +1314,50 @@ impl super::App {
             }
             #[cfg(debug_assertions)]
             "screenshot" => {
-                self.browser.panel.debug_overlay = false;
+                use crate::app::DebugShotTarget;
+                let target = step
+                    .params
+                    .get("target")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(DebugShotTarget::parse)
+                    .unwrap_or(DebugShotTarget::Browser);
+                let label = step
+                    .params
+                    .get("label")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let delay_ms = step
+                    .params
+                    .get("delay_ms")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(250)
+                    .min(10_000);
                 self.replay_capture_pending = self.replay_capture_pending.saturating_add(1);
                 // Capture one settle-delayed frame. A screenshot requested in
                 // the same update as a committed navigation can still read the
-                // previous presented frame.
-                let invalidate = self
-                    .browser_window
-                    .map(crate::ui::layout::invalidate_window)
-                    .unwrap_or_else(Task::none);
-                invalidate.chain(Task::perform(
-                    super::delay(std::time::Duration::from_millis(250)),
-                    |()| Message::Browser(crate::ui::browser::BrowserMessage::Capture),
-                ))
+                // previous presented frame. `target` lets QA capture Home/
+                // Settings/popup without auto-opening the Browser.
+                if target == DebugShotTarget::Browser {
+                    self.browser.panel.debug_overlay = false;
+                    let invalidate = self
+                        .browser_window
+                        .map(crate::ui::layout::invalidate_window)
+                        .unwrap_or_else(Task::none);
+                    invalidate.chain(Task::perform(
+                        super::delay(std::time::Duration::from_millis(delay_ms)),
+                        |()| Message::Browser(crate::ui::browser::BrowserMessage::Capture),
+                    ))
+                } else {
+                    let invalidate = self
+                        .debug_shot_window(target)
+                        .map(crate::ui::layout::invalidate_window)
+                        .unwrap_or_else(Task::none);
+                    invalidate.chain(Task::perform(
+                        super::delay(std::time::Duration::from_millis(delay_ms)),
+                        move |()| Message::DebugShotCapture(target, label),
+                    ))
+                }
             }
             #[cfg(debug_assertions)]
             "osk.screenshot" => {

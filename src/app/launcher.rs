@@ -1954,6 +1954,7 @@ impl App {
                 self.on_home_message(crate::ui::home::HomeMessage::MoveX(delta))
             }
             "home.activate" => self.on_home_message(crate::ui::home::HomeMessage::Confirm),
+            "home.settings" => self.on_home_message(crate::ui::home::HomeMessage::SettingsToggle),
             "manual_add" => {
                 let open = if self.launcher_visible {
                     Task::none()

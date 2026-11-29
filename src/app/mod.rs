@@ -9,6 +9,8 @@
 mod actions;
 mod browser;
 mod configure;
+#[cfg(debug_assertions)]
+mod debug_shot;
 mod feedback;
 mod home;
 pub(crate) mod installs;
@@ -18,6 +20,8 @@ mod popup;
 mod shell;
 mod toast;
 mod update;
+#[cfg(debug_assertions)]
+pub use debug_shot::DebugShotTarget;
 
 use crate::controller::dualsense::lightbar::ClaimStore;
 use crate::domain::color::SpectrumService;
@@ -189,6 +193,12 @@ pub enum Message {
     /// Debug-only: OSK overlay window screenshot ready to persist.
     #[cfg(debug_assertions)]
     OskShot(iced::window::Screenshot),
+    /// Debug-only: capture a named window after its settle delay.
+    #[cfg(debug_assertions)]
+    DebugShotCapture(DebugShotTarget, String),
+    /// Debug-only: named-window screenshot ready to persist.
+    #[cfg(debug_assertions)]
+    DebugShot(DebugShotTarget, String, iced::window::Screenshot),
     /// Optional BrowserEngine install/update finished or was cancelled.
     EngineInstallDone {
         generation: u64,
@@ -453,7 +463,9 @@ impl Message {
             | Message::AmbientPreviewTick
             | Message::BrowserDebugShotTick
             | Message::OskCapture
-            | Message::OskShot(_) => None,
+            | Message::OskShot(_)
+            | Message::DebugShotCapture(..)
+            | Message::DebugShot(..) => None,
             #[cfg(feature = "cef-engine")]
             Message::EngineInstallProgress { .. }
             | Message::EngineManifestReady { .. }
@@ -576,7 +588,10 @@ impl Message {
             #[cfg(debug_assertions)]
             Message::AmbientPreviewOpened(_) | Message::AmbientPreviewTick => false,
             #[cfg(debug_assertions)]
-            Message::OskCapture | Message::OskShot(_) => false,
+            Message::OskCapture
+            | Message::OskShot(_)
+            | Message::DebugShotCapture(..)
+            | Message::DebugShot(..) => false,
             #[cfg(debug_assertions)]
             Message::PreviewDrag | Message::PreviewClose => true,
             Message::Popup(_)
@@ -2288,6 +2303,10 @@ impl App {
             Message::OskCapture => self.capture_osk_window(),
             #[cfg(debug_assertions)]
             Message::OskShot(shot) => self.save_osk_shot(shot),
+            #[cfg(debug_assertions)]
+            Message::DebugShotCapture(target, label) => self.capture_debug_window(target, label),
+            #[cfg(debug_assertions)]
+            Message::DebugShot(target, label, shot) => self.save_debug_shot(target, label, shot),
             Message::EngineInstallDone {
                 generation,
                 outcome,

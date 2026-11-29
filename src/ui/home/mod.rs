@@ -156,6 +156,10 @@ impl ShellAnim {
     }
 
     pub fn frame(&self, now: Instant, reduced: bool) -> ShellFrame {
+        #[cfg(debug_assertions)]
+        if let Some(frame) = forced_shell_frame(reduced) {
+            return frame;
+        }
         let elapsed = now.saturating_duration_since(self.started);
         match self.dir {
             ShellDir::Enter => {
@@ -188,6 +192,10 @@ impl ShellAnim {
     }
 
     pub fn done(&self, now: Instant) -> bool {
+        #[cfg(debug_assertions)]
+        if forced_shell_progress().is_some() {
+            return true;
+        }
         let elapsed = now.saturating_duration_since(self.started);
         match self.dir {
             ShellDir::Enter => {
@@ -198,6 +206,33 @@ impl ShellAnim {
             ShellDir::Exit => elapsed.as_millis() as u64 >= PANEL_MS,
         }
     }
+}
+
+/// Debug-only: `SDSC_DEBUG_SHELL_PROGRESS=0..1` freezes the shell screen at
+/// that entrance pose for deterministic transition screenshots. `done` reports
+/// true so the frame clock can settle; the frozen frame still resolves after
+/// the anim clears (`resolve_shell_frame`).
+#[cfg(debug_assertions)]
+pub fn forced_shell_frame(reduced: bool) -> Option<ShellFrame> {
+    forced_shell_progress().map(|t| ShellFrame {
+        panel: gate_movement(
+            lerp_panel(ShellFrame::hidden().panel, PanelVisual::full(), t),
+            reduced,
+        ),
+        backdrop_alpha: theme::BACKDROP_ALPHA * t,
+    })
+}
+
+#[cfg(debug_assertions)]
+fn forced_shell_progress() -> Option<f32> {
+    use std::sync::LazyLock;
+    static FORCED: LazyLock<Option<f32>> = LazyLock::new(|| {
+        std::env::var("SDSC_DEBUG_SHELL_PROGRESS")
+            .ok()
+            .and_then(|value| value.trim().parse::<f32>().ok())
+            .map(|value| value.clamp(0.0, 1.0))
+    });
+    *FORCED
 }
 
 fn lerp_panel(from: PanelVisual, to: PanelVisual, t: f32) -> PanelVisual {

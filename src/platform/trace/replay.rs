@@ -60,6 +60,12 @@ impl ReplayPlan {
         self.steps.get(self.index).map(|step| step.action.as_str())
     }
 
+    /// Params of the next step, for replay driver exceptions (a screenshot of
+    /// another window must not auto-open the Browser).
+    pub fn peek_params(&self) -> Option<&Value> {
+        self.steps.get(self.index).map(|step| &step.params)
+    }
+
     pub fn next_step(&mut self) -> Option<ReplayStep> {
         let step = self.steps.get(self.index).cloned();
         if step.is_some() {

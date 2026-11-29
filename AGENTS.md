@@ -28,6 +28,7 @@
 | System OSK visual QA (full-width card + focus) | `python scripts/qa_osk_visual.py` |
 | Launcher Settings OSK proof QA | `python scripts/qa_launcher_osk.py` |
 | Browser pixel QA (render smoke test) | `python scripts/qa_browser_visual.py` |
+| Home pixel QA (card + Home Settings + frozen transition) | `python scripts/qa_home_visual.py` |
 | Browser tabs-view QA (plus card, row, star, bookmarks) | `python scripts/qa_browser_grid.py` |
 | Browser tabs row QA (scroll into view, focus/carry-over) | `python scripts/qa_browser_grid_scroll.py` |
 
@@ -99,6 +100,37 @@ Missing this order can cause subtle issues (clippy warnings can fmt-reformat cod
 - **Linux**: `tray-icon` with `gtk` feature. Requires `libhidapi` / udev rules for DualSense access.
 - **Graphics backend**: on Windows boot sets `WGPU_BACKEND=vulkan,dx12` (Vulkan preferred, DX12 fallback) unless the env var is already set; `wgpu_diag::alpha_composite()` reports whether transparent windows will composite. See `notes/ui-refresh.md`.
 - **Developer emulator**: Always compiled in non-release builds (`cfg(debug_assertions)`) — a plain `cargo run` already has it. The fleet lives in `App::emulated_pads` and publishes through the local session. Configure groups the debug tools under a **Developer mode** caption: **Controllers** (one row per emulated pad with a chevron that expands its controls inline; `EmulatorCommand` addresses pads by serial, never row index), **Pad input**, **Diagnostics**. The fleet is **rehydrated at boot** from remembered `emu-` serials (`emulate::rehydrate`, fed by `known.remembered_disconnected(&[])`) — pads persist to `controllers.json` and come back **disconnected**, so a restart never fires a connect toast. An emulated pad carries the same **remember** pin a real controller has (`EmulatedPad.remembered`); `emulate::prune` drops a pad that is *both* unplugged and forgotten, so forgetting-then-unplugging and unplugging-then-forgetting converge on the same result. `sync_remembered_emulated` (`emulate.rs`, unit-testable without an `App`) reconciles the store: remembered pads are written, forgotten ones are actively forgotten — including pads `prune` already dropped, which is why it takes `previous` as well as `current`. **Forgetting must delete the record, not merely stop writing it**, or the pad resurrects on the next boot; that was the bug in `ce85c17`. Battery edits preview and debounce by 1s *only while the pad is connected* — a disconnected pad is not published, so it applies immediately, and unplugging cancels an armed change. A pad's charge state is **derived from its link** (`emulate::state_for`: USB charges, `Complete` at 100%; Bluetooth discharges); there is no separate `SetState` command, and `set_percent`/`set_link` re-derive so the invariant holds however the pad is edited. Release builds (`cargo build --release`) compile them out; no Cargo feature or CLI flag exists. Diagnostics also has a non-persisted "Display layout bounding boxes" toggle (F9) that outlines Launcher/drawer containers (magenta) and fixed/clamped-width elements (cyan) for layout debugging. The **Browser targets** toggle (F10) shows a cursor/dock/well/scroll correlator line on the browser card and saves frame PNGs to `shots/` under the data dir every 5s with a matching `app.log` line.
+
+## Visual style changes
+
+**Style work is verified with pixels, not CI.** `cargo test` proves nothing
+about a card fill, focus ring, or transition pose.
+
+- **Look at the window.** Run `python scripts/qa_home_visual.py` (Home card,
+  Home Settings, frozen entrance pose) and `python scripts/qa_browser_visual.py`
+  (Browser page) after any theme/shell change. Browser tabs:
+  `python scripts/qa_browser_grid.py`. All are offscreen/quiet; inspect the PNGs
+  they print, including the transition frame.
+- **Name the layer before restyling.** "Match the popup" can mean the window
+  backdrop, the card fill, the row/tile material, the selection wash, or the
+  type scale. Say which one and capture the reference + target first. Do not
+  restyle several surfaces before the direction is confirmed.
+- **Shader primitives are backdrop-only.** `iced::widget::shader` primitives
+  render *after* quads within a layer and blend with `REPLACE`; never put one
+  inside a card next to borders/content. Card fills must be `Background`
+  colors/gradients so they clip, fade and transform with the card.
+- **Capture transitions when touching shell motion.** Replay `screenshot` steps
+  accept `target` (`home`, `browser`, `launcher`, `popup`, `settings`, `osk`),
+  `label`, and `delay_ms`; set `{"settle": false}` on the preceding step to skip
+  its settle gate. `SDSC_DEBUG_SHELL_PROGRESS=0.5` (debug builds) freezes the
+  shell screen at that entrance pose for a deterministic frame. Inspect that
+  shot before calling a transition done.
+- **Experiment then revert.** Visual experiments go on a branch/worktree and are
+  timeboxed. If the first capture is wrong or glitchy, restore the last good
+  state before trying another approach — do not layer fixes onto a bad one. Do
+  not patch `capture_browser_window`/debug hooks temporarily; extend the QA
+  tooling (`scripts/qa_home_visual.py` and the replay `screenshot` params)
+  instead.
 
 ## Directory ownership
 
