@@ -842,8 +842,13 @@ impl PadInterpreterBank {
 }
 
 /// UI-side delivery gate for source-side actions: monotonic sequence dedupe
-/// plus owner-change arming. A pad must reach full rest after a surface takes
-/// over before its taps are accepted.
+/// plus owner-change arming. A pad must be at rest when a surface takes over
+/// before its taps are accepted.
+///
+/// Arming is seeded from an absolute snapshot by [`Self::reset_for_owner`],
+/// never inferred from an input edge: the HID bridge intentionally stops
+/// publishing all-resting samples after its release tail, so an edge cannot
+/// prove that rest happened.
 #[derive(Debug, Default)]
 pub struct PadActionGate {
     last_seq: u64,
@@ -854,12 +859,25 @@ pub struct PadActionGate {
 }
 
 impl PadActionGate {
+    /// Re-seed owner arming from the latest snapshot. A resting pad is armed
+    /// immediately; a held pad stays unarmed until it rests. The sequence
+    /// watermark is preserved so an in-flight edge cannot replay across the
+    /// swap, but per-button latches belong to the previous surface and clear.
+    pub fn reset_for_owner(&mut self, readings: &[NavReading]) {
+        self.armed.clear();
+        self.tap_latched.clear();
+        for reading in readings {
+            if sample_nav_resting(&reading.sample) {
+                self.armed.insert(reading.id.clone());
+            }
+        }
+    }
+
     /// Returns `None` for a duplicate/stale edge; otherwise the actions that
     /// are allowed through, in order.
     pub fn begin(
         &mut self,
         seq: u64,
-        reset_arming: bool,
         readings: &[NavReading],
         actions: &[PadAction],
     ) -> Option<Vec<PadAction>> {
@@ -867,10 +885,6 @@ impl PadActionGate {
             return None;
         }
         self.last_seq = seq;
-        if reset_arming {
-            self.armed.clear();
-            self.tap_latched.clear();
-        }
         let live: HashSet<PadId> = readings.iter().map(|r| r.id.clone()).collect();
         self.armed.retain(|id| live.contains(id));
         self.tap_latched.retain(|(pad, _)| live.contains(pad));
@@ -2013,6 +2027,31 @@ impl NavBank {
         self.arm_new_pads = arm_immediately;
     }
 
+    /// Arm pads whose latest sample is fully resting, without consuming a
+    /// step. The edge stream stops publishing all-resting samples after its
+    /// short release tail, so a shell opening after that tail must seed
+    /// arming from the snapshot or the first fresh press is swallowed. A pad
+    /// still held at open stays unarmed until it rests.
+    pub fn arm_resting(&mut self, readings: &[NavReading]) -> usize {
+        // The seed itself never arms a newly seen held pad, even if the bank
+        // was prepared to arm new pads immediately.
+        self.sync_presence_with(readings, false);
+        let mut armed = 0;
+        for reading in readings {
+            let Some(slot) = self.slots.get_mut(&reading.id) else {
+                continue;
+            };
+            if !slot.armed && sample_nav_resting(&reading.sample) {
+                slot.armed = true;
+                armed += 1;
+            }
+        }
+        if armed > 0 {
+            crate::platform::app_log::info(format!("start-nav: resting seed armed={armed}"));
+        }
+        armed
+    }
+
     /// Abort Triangle / Cross charge and decay immediately.
     pub fn cancel_holds(&mut self) {
         for slot in self.slots.values_mut() {
@@ -2238,6 +2277,10 @@ impl NavBank {
     }
 
     fn sync_presence(&mut self, readings: &[NavReading]) {
+        self.sync_presence_with(readings, self.arm_new_pads);
+    }
+
+    fn sync_presence_with(&mut self, readings: &[NavReading], arm_new: bool) {
         let live: HashSet<PadId> = readings.iter().map(|r| r.id.clone()).collect();
         self.slots.retain(|id, _| live.contains(id));
         for reading in readings {
@@ -2247,12 +2290,9 @@ impl NavBank {
             let mut slot = PadSlot::default();
             // First sight: sync hold-cancellation state without firing.
             slot.held.sync(&reading.sample);
-            if self.arm_new_pads {
-                slot.armed = true;
-            } else {
-                // Unarmed until full rest (covers leftover open-chord and mid-press connects).
-                slot.armed = false;
-            }
+            // Unarmed until full rest (covers leftover open-chord and
+            // mid-press connects) unless the surface explicitly arms new pads.
+            slot.armed = arm_new;
             self.slots.insert(reading.id.clone(), slot);
         }
     }
@@ -2877,6 +2917,70 @@ mod tests {
     }
 
     #[test]
+    fn owner_transition_with_resting_snapshot_accepts_the_first_tap() {
+        let pad = PadId("hid:a".into());
+        let tap = PadAction {
+            pad,
+            button: PadButton::Circle,
+            action: PadButtonAction::Tap,
+        };
+        let resting = [reading("hid:a", PadSample::default())];
+        let press = [reading(
+            "hid:a",
+            PadSample {
+                circle: true,
+                held: [GestureControl::Circle].into_iter().collect(),
+                ..Default::default()
+            },
+        )];
+        let mut gate = PadActionGate::default();
+        // Shell swap while the pad is resting: the snapshot, not a future
+        // edge, proves the first new press is safe to accept.
+        gate.reset_for_owner(&resting);
+        assert!(gate.begin(1, &press, &[]).expect("press edge").is_empty());
+        assert_eq!(
+            gate.begin(2, &resting, std::slice::from_ref(&tap))
+                .expect("release edge"),
+            vec![tap],
+            "the first action after a shell swap must pass"
+        );
+    }
+
+    #[test]
+    fn owner_transition_with_held_snapshot_stays_unarmed() {
+        let pad = PadId("hid:a".into());
+        let tap = PadAction {
+            pad,
+            button: PadButton::Circle,
+            action: PadButtonAction::Tap,
+        };
+        let resting = [reading("hid:a", PadSample::default())];
+        let held = [reading(
+            "hid:a",
+            PadSample {
+                circle: true,
+                held: [GestureControl::Circle].into_iter().collect(),
+                ..Default::default()
+            },
+        )];
+        let mut gate = PadActionGate::default();
+        // A button genuinely held through the swap must not fire on the new
+        // surface; the release is swallowed, then rest arms the next tap.
+        gate.reset_for_owner(&held);
+        assert!(gate.begin(1, &held, &[]).expect("held edge").is_empty());
+        assert!(
+            gate.begin(2, &resting, std::slice::from_ref(&tap))
+                .expect("release edge")
+                .is_empty()
+        );
+        assert_eq!(
+            gate.begin(3, &resting, std::slice::from_ref(&tap))
+                .expect("post-rest edge"),
+            vec![tap]
+        );
+    }
+
+    #[test]
     fn action_gate_dedupes_and_rearms_only_after_rest() {
         let pad = PadId("hid:a".into());
         let action = PadAction {
@@ -2885,27 +2989,44 @@ mod tests {
             action: PadButtonAction::Tap,
         };
         let resting = [reading("hid:a", PadSample::default())];
+        let press = [reading(
+            "hid:a",
+            PadSample {
+                cross: true,
+                held: [GestureControl::Cross].into_iter().collect(),
+                ..Default::default()
+            },
+        )];
         let mut gate = PadActionGate::default();
+        gate.reset_for_owner(&resting);
 
-        // Owner change: the action is filtered, then the resting frame arms.
-        assert!(
-            gate.begin(1, true, &resting, std::slice::from_ref(&action))
-                .expect("first edge")
-                .is_empty()
+        // The seed already proved rest, so the first release tap passes.
+        assert_eq!(
+            gate.begin(1, &resting, std::slice::from_ref(&action))
+                .expect("first edge"),
+            vec![action.clone()]
         );
         // Same sequence is a duplicate.
         assert!(
-            gate.begin(1, false, &resting, std::slice::from_ref(&action))
+            gate.begin(1, &resting, std::slice::from_ref(&action))
                 .is_none()
         );
-        // Subsequent action on the armed pad passes.
+        // The same release delivered again before a new press is latched.
+        assert!(
+            gate.begin(2, &resting, std::slice::from_ref(&action))
+                .expect("duplicate tap")
+                .is_empty()
+        );
+        // A real press clears the latch; the next release taps again.
+        assert!(gate.begin(3, &press, &[]).expect("press").is_empty());
         assert_eq!(
-            gate.begin(2, false, &resting, std::slice::from_ref(&action))
-                .expect("second edge"),
+            gate.begin(4, &resting, std::slice::from_ref(&action))
+                .expect("second tap"),
             vec![action.clone()]
         );
 
-        // New owner + held pad: action is suppressed until a rest frame.
+        // New owner + held pad: the snapshot did not prove rest, so the
+        // release tap is suppressed and the rest edge arms the next one.
         let held = [reading(
             "hid:a",
             PadSample {
@@ -2914,21 +3035,22 @@ mod tests {
                 ..Default::default()
             },
         )];
+        gate.reset_for_owner(&held);
         assert!(
-            gate.begin(3, true, &held, std::slice::from_ref(&action))
+            gate.begin(5, &held, std::slice::from_ref(&action))
                 .expect("held edge")
                 .is_empty()
         );
         assert!(
-            gate.begin(4, false, &resting, std::slice::from_ref(&action))
-                .expect("rest edge")
+            gate.begin(6, &resting, std::slice::from_ref(&action))
+                .expect("held release")
                 .is_empty()
         );
+        assert!(gate.begin(7, &resting, &[]).expect("rest edge").is_empty());
         assert_eq!(
-            gate.begin(5, false, &resting, std::slice::from_ref(&action))
-                .expect("post-rest edge")
-                .len(),
-            1
+            gate.begin(8, &resting, std::slice::from_ref(&action))
+                .expect("post-rest edge"),
+            vec![action]
         );
     }
 
@@ -2950,22 +3072,22 @@ mod tests {
             },
         )];
         let mut gate = PadActionGate::default();
-        assert!(gate.begin(1, false, &resting, &[]).expect("arm").is_empty());
+        gate.reset_for_owner(&resting);
         assert_eq!(
-            gate.begin(2, false, &resting, std::slice::from_ref(&tap))
+            gate.begin(1, &resting, std::slice::from_ref(&tap))
                 .expect("first tap"),
             vec![tap.clone()]
         );
         // The same release delivered again before a new press is a duplicate.
         assert!(
-            gate.begin(3, false, &resting, std::slice::from_ref(&tap))
+            gate.begin(2, &resting, std::slice::from_ref(&tap))
                 .expect("duplicate")
                 .is_empty()
         );
         // A real press clears the latch; the next release taps again.
-        assert!(gate.begin(4, false, &press, &[]).expect("press").is_empty());
+        assert!(gate.begin(3, &press, &[]).expect("press").is_empty());
         assert_eq!(
-            gate.begin(5, false, &resting, std::slice::from_ref(&tap))
+            gate.begin(4, &resting, std::slice::from_ref(&tap))
                 .expect("second tap"),
             vec![tap]
         );

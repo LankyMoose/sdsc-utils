@@ -2620,21 +2620,17 @@ impl App {
 
 impl App {
     /// Sequence-dedupe one input edge and filter source-side taps through the
-    /// current owner's arming gate. A pad must reach rest after an owner
-    /// change before its taps are accepted.
+    /// current owner's arming gate. Ownership arming is seeded by the shell
+    /// transition from the snapshot, never by an edge: the edge stream stops
+    /// publishing at rest, so an edge cannot prove a pad was resting.
     fn begin_pad_edge(
         &mut self,
         owner: PadInputOwner,
         edge: &crate::domain::pad::InputEdge,
     ) -> Option<()> {
-        let reset_arming = owner != self.pad_input_owner;
-        self.pad_input_owner = owner;
-        if reset_arming {
-            self.pending_pad_actions.clear();
-        }
-        let actions =
-            self.pad_actions
-                .begin(edge.seq, reset_arming, &edge.readings, &edge.actions)?;
+        let actions = self
+            .pad_actions
+            .begin(edge.seq, &edge.readings, &edge.actions)?;
         if !edge.actions.is_empty() && actions.is_empty() {
             crate::platform::trace::event(crate::platform::trace::Lane::Input, "pad.gated")
                 .field("owner", format!("{owner:?}"))
@@ -2818,6 +2814,9 @@ impl App {
     ) -> Task<Message> {
         if launcher_open {
             if !self.launcher_nav_ready {
+                // Arm on any resting frame that lands before the reveal; the
+                // first press after ready must not be spent arming the bank.
+                self.seed_active_nav(&readings);
                 return Task::none();
             }
             if readings.is_empty() {

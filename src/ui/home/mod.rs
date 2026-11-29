@@ -979,6 +979,12 @@ impl State {
         self.install_error = None;
     }
 
+    /// Seed nav arming when the shell hands Home pad ownership. Rest is a
+    /// snapshot state; a pad held at the swap stays unarmed until it rests.
+    pub fn arm_nav_resting(&mut self, readings: &[crate::domain::pad::NavReading]) {
+        self.nav.arm_resting(readings);
+    }
+
     /// PS resume: keep selection, focus, and open settings, but re-arm input
     /// and refresh the installed/app state Home reads live.
     pub fn rearm_on_open(&mut self, launcher_enabled: bool, engine_ready: bool) {

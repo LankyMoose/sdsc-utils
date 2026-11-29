@@ -9,11 +9,22 @@
 //! PS dismiss hides this window (keeping the surface/compositor warm) and the
 //! next PS shows it again. Mode switches happen in place.
 
-use super::{App, Message};
+use super::{App, Message, PadInputOwner};
 use crate::app::home::ShellScreen;
+use crate::domain::pad::{NavReading, NavReadingsOutcome};
 use crate::ui::layout::{self, MonitorCover};
 use iced::Task;
 use iced::window;
+
+/// The pad-action owner for a shell mode. One mapping so ownership cannot
+/// drift between the mode switch and the next input edge.
+fn pad_owner_for_mode(mode: ShellScreen) -> PadInputOwner {
+    match mode {
+        ShellScreen::Home => PadInputOwner::Home,
+        ShellScreen::Browser => PadInputOwner::Browser,
+        ShellScreen::Launcher => PadInputOwner::Launcher,
+    }
+}
 
 impl App {
     /// True when no shell mode switch or hide/resume animation is in flight.
@@ -295,6 +306,7 @@ impl App {
         self.home_visible = mode == ShellScreen::Home;
         self.browser_visible = mode == ShellScreen::Browser;
         self.launcher_visible = mode == ShellScreen::Launcher;
+        self.apply_shell_pad_owner(pad_owner_for_mode(mode));
     }
 
     /// Clear the active-mode aliases without destroying the warm shell HWND.
@@ -305,6 +317,57 @@ impl App {
         self.home_visible = false;
         self.browser_visible = false;
         self.launcher_visible = false;
+        self.apply_shell_pad_owner(PadInputOwner::None);
+    }
+
+    /// The shell owns pad ownership. Ownership changes are the one place that
+    /// re-arms source-side taps and the destination nav bank, and they seed
+    /// from the snapshot: rest is a state, not a future edge. A pad held
+    /// through the swap stays unarmed until it rests.
+    fn apply_shell_pad_owner(&mut self, owner: PadInputOwner) {
+        let changed = owner != self.pad_input_owner;
+        self.pad_input_owner = owner;
+        let readings = match self.input_hub.read() {
+            NavReadingsOutcome::Readings { readings, .. } => readings,
+            _ => Vec::new(),
+        };
+        // Any tap accepted while the previous screen was fading belongs to
+        // that screen; never replay it into the incoming one.
+        self.pending_pad_actions.clear();
+        if changed {
+            self.pad_actions.reset_for_owner(&readings);
+            let resting = readings
+                .iter()
+                .filter(|reading| crate::domain::pad::sample_nav_resting(&reading.sample))
+                .count();
+            crate::controller::hid::diag::diag_info(format!(
+                "ui-diag: pad owner={owner:?} resting={resting} pads={}",
+                readings.len()
+            ));
+        }
+        // Always re-seed nav on activation: a warm same-mode resume
+        // re-prepares its bank after the previous seed.
+        self.seed_active_nav(&readings);
+    }
+
+    /// Seed the active surface's nav bank from a resting snapshot without
+    /// consuming a step. Shared by the ownership transition and the Launcher
+    /// pre-reveal wait; held pads remain unarmed.
+    pub(crate) fn seed_active_nav(&mut self, readings: &[NavReading]) {
+        if readings.is_empty() {
+            return;
+        }
+        match self.pad_input_owner {
+            PadInputOwner::Home => self.home_state.arm_nav_resting(readings),
+            PadInputOwner::Launcher => {
+                self.pad_nav.arm_resting(readings);
+            }
+            PadInputOwner::Browser => {
+                self.browser.nav.arm_resting(readings);
+                self.browser.grid_nav.arm_resting(readings);
+            }
+            PadInputOwner::None => {}
+        }
     }
 
     /// Ensure the one shell HWND exists, showing it again when PS left it warm.
@@ -583,9 +646,24 @@ pub(crate) fn reveal_frame_ready(
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_shell_frame, reveal_frame_ready};
+    use super::{
+        PadInputOwner, ShellScreen, pad_owner_for_mode, resolve_shell_frame, reveal_frame_ready,
+    };
     use crate::ui::home::{PanelVisual, ShellAnim, ShellFrame};
     use std::time::Instant;
+
+    #[test]
+    fn shell_mode_maps_to_the_matching_pad_owner() {
+        assert_eq!(pad_owner_for_mode(ShellScreen::Home), PadInputOwner::Home);
+        assert_eq!(
+            pad_owner_for_mode(ShellScreen::Browser),
+            PadInputOwner::Browser
+        );
+        assert_eq!(
+            pad_owner_for_mode(ShellScreen::Launcher),
+            PadInputOwner::Launcher
+        );
+    }
 
     #[test]
     fn pre_arm_or_stale_generation_cannot_present() {

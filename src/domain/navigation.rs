@@ -202,6 +202,13 @@ impl NavDispatcher {
         self.bank.prepare_on_open(arm_immediately);
     }
 
+    /// Arm pads whose latest sample is fully resting, without consuming a
+    /// step. Shell opens land after the edge stream's neutral tail, so this
+    /// is how the first fresh press gets a bank slot.
+    pub fn arm_resting(&mut self, readings: &[NavReading]) -> usize {
+        self.bank.arm_resting(readings)
+    }
+
     pub fn reset(&mut self) {
         self.bank.reset();
     }
@@ -377,6 +384,50 @@ mod tests {
         assert_eq!(
             dispatcher.dispatch_action(&mut surface, NavAction::Cancel),
             ActionOutcome::Rejected
+        );
+    }
+
+    #[test]
+    fn resting_snapshot_at_open_lets_the_first_press_move() {
+        let mut dispatcher = NavDispatcher::new();
+        dispatcher.prepare_on_open(false);
+        // The edge stream has gone quiet at rest: the open path must seed
+        // arming from the latest snapshot instead of waiting for a fresh
+        // resting edge that will never arrive.
+        dispatcher.arm_resting(&[reading(false)]);
+        let now = Instant::now();
+        assert_eq!(
+            dispatcher.tick(&[reading(true)], now, true, true).action,
+            Some(NavAction::Down),
+            "the first D-pad press after opening must move"
+        );
+    }
+
+    #[test]
+    fn resting_seed_leaves_a_held_pad_unarmed_until_it_rests() {
+        let mut dispatcher = NavDispatcher::new();
+        dispatcher.prepare_on_open(false);
+        let now = Instant::now();
+        // A pad that is still held at open must not move immediately.
+        dispatcher.arm_resting(&[reading(true)]);
+        assert_eq!(
+            dispatcher.tick(&[reading(true)], now, true, true).action,
+            None,
+            "a held pad at open stays unarmed"
+        );
+        // Once it rests, seed again or let the real resting edge arm it; the
+        // next fresh press moves.
+        dispatcher.arm_resting(&[reading(false)]);
+        assert_eq!(
+            dispatcher
+                .tick(
+                    &[reading(true)],
+                    now + std::time::Duration::from_millis(150),
+                    true,
+                    true
+                )
+                .action,
+            Some(NavAction::Down)
         );
     }
 
