@@ -108,7 +108,7 @@ CEF toolchain needs the pinned compiler.
   `cef::sys::get_cef_dir()` (`CEF_PATH` or build `OUT_DIR` for dev).
 - Packaging (phase 5): the optional `BrowserEngine` MSIX stores CEF under
   `cef\`; the resolver checks that package path, portable `cef\`, and the
-  dev `LocalAppData` install before falling back to the build directory.
+  `%APPDATA%\sdsc-utils` DLC store before falling back to the build directory.
 
 ## Known gaps
 

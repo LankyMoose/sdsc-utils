@@ -53,11 +53,14 @@ uses the same publisher identity.
   `Add-AppxPackage` cannot install an optional package as an unrelated app.
 - **Dev/unpackaged:** set `SDSC_CEF_DLC_URL` + `SDSC_CEF_DLC_SHA256`; Home
   catalog Install button downloads the zip, verifies SHA-256, extracts to
-  `%LOCALAPPDATA%\sdsc-utils\cef-engine`, and starts CEF without a restart.
+  `%APPDATA%\sdsc-utils\cef-engine-<stamp>` (selected by
+  `cef-engine.current`), and starts CEF without a restart.
 
 Engine resolver order: `CEF_PATH` → `cef\` next to the exe → the
-`BrowserEngine` package's `cef\` directory → `%LOCALAPPDATA%\sdsc-utils\cef-engine` → debug build `OUT_DIR`. A directory only counts as installed when
-`libcef.dll`, `icudtl.dat`, `resources.pak`, and `locales/en-US.pak` exist.
+`BrowserEngine` package's `cef\` directory → the `%APPDATA%\sdsc-utils`
+DLC store (`cef-engine.current` → `cef-engine-<stamp>`) → debug build
+`OUT_DIR`. A directory only counts as installed when `libcef.dll`,
+`icudtl.dat`, `resources.pak`, and `locales/en-US.pak` exist.
 
 ## Store submission
 

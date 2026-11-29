@@ -258,8 +258,8 @@ layout/gesture/mode code.
   restart. `SDSC_MSIX_ENGINE_DIR` mocks the optional package.
 - Packaging: main MSIX stays lean; `BrowserEngine.AppxManifest.xml` +
   `pack-msix.ps1 -CefDir` emit the optional package. The resolver searches
-  portable sidecars, the optional package, `LocalAppData`, then the debug build
-  dir.
+  `CEF_PATH`, portable `cef\` sidecars, the optional package, then the
+  `%APPDATA%\sdsc-utils` DLC store, then the debug build dir.
 
 ## Known gaps
 
