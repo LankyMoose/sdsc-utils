@@ -19,8 +19,17 @@ cargo build --release
 Requires the Windows SDK (`makeappx.exe`). Logos are generated into `packaging/Assets/` at pack time (`cargo run --bin gen_msix_logos`).
 
 The main MSIX layout ships `sdsc-utils.exe` (tray + HID + UI in one process)
-only; it does not contain CEF. The portable download is the exe plus the CEF
-sidecars in a `cef\` folder next to it (see the engine resolver below).
+only; it does not contain CEF. The portable download is also **exe-only**:
+install the Browser engine from Home → Apps → Browser, which stores it under
+`%APPDATA%\sdsc-utils\cef-engine-<stamp>`.
+
+```powershell
+./packaging/stage-portable.ps1 -ExePath target/release/sdsc-utils.exe `
+    -OutDir target/portable
+```
+
+Do not add a `cef\` folder next to the exe for new packages. The resolver still
+accepts an old sidecar as a legacy fallback, but the APPDATA store wins.
 
 ## Browser engine DLC (optional package)
 
@@ -56,11 +65,12 @@ uses the same publisher identity.
   `%APPDATA%\sdsc-utils\cef-engine-<stamp>` (selected by
   `cef-engine.current`), and starts CEF without a restart.
 
-Engine resolver order: `CEF_PATH` → `cef\` next to the exe → the
-`BrowserEngine` package's `cef\` directory → the `%APPDATA%\sdsc-utils`
-DLC store (`cef-engine.current` → `cef-engine-<stamp>`) → debug build
-`OUT_DIR`. A directory only counts as installed when `libcef.dll`,
-`icudtl.dat`, `resources.pak`, and `locales/en-US.pak` exist.
+Engine resolver order: `CEF_PATH` → the `BrowserEngine` package's `cef\`
+directory → the `%APPDATA%\sdsc-utils` DLC store
+(`cef-engine.current` → `cef-engine-<stamp>`) → a legacy `cef\` next to the
+exe (pre-APPDATA portable bundles) → debug build `OUT_DIR`. A directory only
+counts as installed when `libcef.dll`, `icudtl.dat`, `resources.pak`, and
+`locales/en-US.pak` exist.
 
 ## Store submission
 

@@ -21,9 +21,10 @@ QA install, points `APPDATA` at a private directory, and starts it. The Home
 then shows Browser as not installed; its Install action downloads the engine
 zip from this server and attaches CEF without restarting the app.
 
-Check `Bundle browser engine` to stage `cef\\` beside the exe instead, for the
-already-installed path. `Rebuild install` resets the install and its private
-appdata, including any engine downloaded during a previous walk-through.
+Check `Preinstall engine in APPDATA` to copy the engine into the private
+`%APPDATA%\\sdsc-utils` store, for the already-installed path. The portable zip
+still contains only the exe. `Rebuild install` resets the install and its
+private appdata, including any engine downloaded during a previous walk-through.
 
 The app reads `SDSC_UPDATE_API_URL` in debug builds or release builds
 compiled with `--features qa-feed`; `SDSC_CEF_DLC_URL`/`SHA256` drive the
@@ -211,7 +212,7 @@ class Console:
         self.last_offscreen_ok: bool | None = None
         (
             self.manifest,
-            self.engine_bundled,
+            self.engine_preinstalled,
             self.engine_version,
             self.engine_changelog,
             self.msix_mock,
@@ -244,7 +245,7 @@ class Console:
 
     def load_state(self):
         manifest = self.default_manifest()
-        engine_bundled = False
+        engine_preinstalled = False
         engine_version = "1.0.0"
         engine_changelog = "- Initial Browser engine package."
         msix_mock = False
@@ -253,7 +254,9 @@ class Console:
             saved = raw.get("manifest")
             if isinstance(saved, dict):
                 manifest.update(saved)
-            engine_bundled = bool(raw.get("engine_bundled", False))
+            engine_preinstalled = bool(
+                raw.get("engine_preinstalled", raw.get("engine_bundled", False))
+            )
             engine_version = str(raw.get("engine_version", engine_version))
             engine_changelog = str(raw.get("engine_changelog", engine_changelog))
             msix_mock = bool(raw.get("msix_mock", False))
@@ -275,7 +278,7 @@ class Console:
         if not url:
             url = f"https://github.com/LankyMoose/sdsc-utils/releases/tag/{tag}"
         manifest["html_url"] = url
-        return manifest, engine_bundled, engine_version, engine_changelog, msix_mock
+        return manifest, engine_preinstalled, engine_version, engine_changelog, msix_mock
 
     def save_state(self):
         with self.lock:
@@ -284,7 +287,7 @@ class Console:
                 json.dumps(
                     {
                         "manifest": self.manifest,
-                        "engine_bundled": self.engine_bundled,
+                        "engine_preinstalled": self.engine_preinstalled,
                         "engine_version": self.engine_version,
                         "engine_changelog": self.engine_changelog,
                         "msix_mock": self.msix_mock,
@@ -358,7 +361,7 @@ class Console:
                 "feed_url": self.feed_url(),
                 "latest": self.manifest.get("tag_name", ""),
                 "manifest": self.manifest,
-                "engine_bundled": self.engine_bundled,
+                "engine_preinstalled": self.engine_preinstalled,
                 "engine": self.engine,
                 "running": running,
                 "running_pid": pid,
@@ -462,7 +465,7 @@ class Console:
     def _stage_install_sync(
         self,
         flavor: str,
-        engine_bundled: bool,
+        engine_preinstalled: bool,
         tag: str,
         marker: str,
         reset_appdata: bool,
@@ -471,26 +474,16 @@ class Console:
         exe = exe_for(flavor)
         if not exe.is_file():
             raise RuntimeError(f"{flavor} exe missing: {exe}")
-        label = "engine" if engine_bundled else ("mock" if msix_mock else "clean")
+        label = "preinstalled" if engine_preinstalled else ("mock" if msix_mock else "clean")
         root = PORTABLE / f"{tag}-{flavor}-{label}"
         if root.exists():
             shutil.rmtree(root)
         root.mkdir(parents=True)
         shutil.copy2(exe, root / exe.name)
-        if engine_bundled or msix_mock:
-            cef = find_cef_dir()
-            if not cef:
-                raise RuntimeError("CEF runtime not found; build the project or set CEF_PATH")
-            dest = root / "cef"
-            dest.mkdir()
-            for name in CEF_FILES:
-                src = cef / name
-                if src.is_file():
-                    shutil.copy2(src, dest / name)
-            for name in CEF_DIRS:
-                src = cef / name
-                if src.is_dir():
-                    shutil.copytree(src, dest / name)
+        # The MSIX mock needs a package-shaped `cef\` next to the exe. A real
+        # preinstalled engine goes into the private APPDATA store below.
+        if msix_mock:
+            self._copy_cef(root / "cef")
         archive = DOWNLOADS / f"sdsc-utils-{tag}-{flavor}-{label}-portable.zip"
         self._zip_dir(root, archive)
         dest = INSTALLS / tag
@@ -508,8 +501,43 @@ class Console:
         if reset_appdata and appdata.is_dir():
             shutil.rmtree(appdata, ignore_errors=True)
         appdata.mkdir(parents=True, exist_ok=True)
+        if engine_preinstalled:
+            self._stage_engine_appdata(appdata)
         self.refresh_installed()
-        self.log(f"install: {tag} ({flavor}, engine={'bundled' if engine_bundled else 'missing'})")
+        self.log(f"install: {tag} ({flavor}, engine={'preinstalled' if engine_preinstalled else 'missing'})")
+
+    @staticmethod
+    def _copy_cef(dest: Path):
+        cef = find_cef_dir()
+        if not cef:
+            raise RuntimeError("CEF runtime not found; build the project or set CEF_PATH")
+        dest.mkdir(parents=True, exist_ok=True)
+        for name in CEF_FILES:
+            src = cef / name
+            if src.is_file():
+                shutil.copy2(src, dest / name)
+        for name in CEF_DIRS:
+            src = cef / name
+            if src.is_dir():
+                shutil.copytree(src, dest / name)
+
+    def _stage_engine_appdata(self, appdata: Path):
+        root = appdata / "sdsc-utils"
+        engine = root / "cef-engine-qa"
+        if engine.exists():
+            shutil.rmtree(engine)
+        self._copy_cef(engine)
+        (root / "cef-engine.current").write_text("cef-engine-qa", encoding="utf-8")
+        size = sum(path.stat().st_size for path in engine.rglob("*") if path.is_file())
+        meta = {
+            "version": self.engine_version,
+            "cef_version": "",
+            "chromium_version": "",
+            "installed_at": int(time.time()),
+            "size": size,
+            "changelog": self.engine_changelog,
+        }
+        (engine / "engine.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
     @staticmethod
     def _zip_dir(root: Path, archive: Path):
@@ -530,7 +558,7 @@ class Console:
                 "manifest",
                 "version",
                 "html_url",
-                "engine_bundled",
+                "engine_preinstalled",
                 "engine_version",
                 "engine_changelog",
                 "msix_mock",
@@ -555,7 +583,9 @@ class Console:
             flavor = str(payload.get("flavor", "debug"))
             if flavor not in ("debug", "release"):
                 raise RuntimeError(f"unknown flavor {flavor!r}")
-            bundle = bool(payload.get("engine_bundled", self.engine_bundled))
+            preinstalled = bool(
+                payload.get("engine_preinstalled", self.engine_preinstalled)
+            )
             msix_mock = bool(payload.get("msix_mock", self.msix_mock))
             open_home = bool(payload.get("open_home", True))
             restage = bool(payload.get("restage", False))
@@ -564,7 +594,7 @@ class Console:
             if automated:
                 controller_input = False
             self.log(
-                f"prepare: {flavor}, engine={'bundled' if bundle else ('msix-mock' if msix_mock else 'missing')}"
+                f"prepare: {flavor}, engine={'preinstalled' if preinstalled else ('msix-mock' if msix_mock else 'missing')}"
                 + (", reset" if restage else "")
                 + (", real input on" if controller_input else ", real input off")
             )
@@ -572,7 +602,7 @@ class Console:
 
             self._set_prepare_step("building")
             self.build_flavor(flavor)
-            if not bundle:
+            if not preinstalled:
                 self._set_prepare_step("packaging engine")
                 self.ensure_engine()
 
@@ -582,7 +612,7 @@ class Console:
             source = exe_for(flavor)
             if not source.is_file():
                 raise RuntimeError(f"{flavor} exe missing: {source}")
-            label = "engine" if bundle else ("mock" if msix_mock else "clean")
+            label = "preinstalled" if preinstalled else ("mock" if msix_mock else "clean")
             want = f"{flavor}:{label}"
             marker_path = INSTALLS / tag / ".qa-mode"
             old_marker = (
@@ -596,7 +626,7 @@ class Console:
                 self._set_prepare_step("installing")
                 self._stage_install_sync(
                     flavor,
-                    bundle,
+                    preinstalled,
                     tag,
                     stamp,
                     reset_appdata=restage or old_mode != want,
@@ -669,8 +699,8 @@ class Console:
                     )
                 if url:
                     self.manifest["html_url"] = url
-            if "engine_bundled" in payload:
-                self.engine_bundled = bool(payload["engine_bundled"])
+            if "engine_preinstalled" in payload:
+                self.engine_preinstalled = bool(payload["engine_preinstalled"])
             if "engine_version" in payload:
                 version = str(payload["engine_version"]).strip().lstrip("vV")
                 if not re.fullmatch(r"\d+(?:\.\d+)*", version):
@@ -980,7 +1010,7 @@ PAGE = """<!doctype html>
         <option value="debug">Debug</option>
         <option value="release">Release (qa-feed)</option>
       </select></label>
-      <label><input id="engine" type="checkbox"> Bundle browser engine</label>
+      <label><input id="engine" type="checkbox"> Preinstall engine in APPDATA</label>
       <label><input id="open-home" type="checkbox" checked> Open Home (debug)</label>
       <label><input id="controller-input" type="checkbox" checked> Allow real input (pad/keyboard/mouse)</label>
       <label><input id="automated" type="checkbox"> Automated (offscreen)</label>
@@ -993,7 +1023,7 @@ PAGE = """<!doctype html>
     </div>
     <div class="row error" id="error" style="display:none"></div>
     <div class="row muted" id="run">—</div>
-    <div class="row hint">Leave <b>Bundle browser engine</b> unchecked to start with no CEF at all: only the exe is staged, and Home's apps → Browser → Install walks the DLC flow. Check it to test an already-installed engine. <b>Rebuild install</b> resets the private appdata, including a previously downloaded engine. Manual runs open on the primary monitor with focus. Check <b>Automated (offscreen)</b> for fully-hidden placement outside every monitor with no focus steal (Debug builds; the console refuses a release automated launch); uncheck <b>Allow real input</b> too so the physical controller, keyboard, and mouse cannot navigate or close it. Browser input tests use synthetic replay steps, never OS input injection.</div>
+    <div class="row hint">Leave <b>Preinstall engine in APPDATA</b> unchecked to start with no CEF at all: only the exe is staged, and Home's apps → Browser → Install walks the DLC flow. Check it to test an already-installed engine. <b>Rebuild install</b> resets the private appdata, including a previously downloaded engine. Manual runs open on the primary monitor with focus. Check <b>Automated (offscreen)</b> for fully-hidden placement outside every monitor with no focus steal (Debug builds; the console refuses a release automated launch); uncheck <b>Allow real input</b> too so the physical controller, keyboard, and mouse cannot navigate or close it. Browser input tests use synthetic replay steps, never OS input injection.</div>
   </section>
 
   <section class="card">
@@ -1025,7 +1055,7 @@ function render(){
     $('version').value = feed;
     $('html-url').value = (S.manifest && S.manifest.html_url) || '';
     $('manifest').value = JSON.stringify(S.manifest || {}, null, 2);
-    $('engine').checked = !!S.engine_bundled;
+    $('engine').checked = !!S.engine_preinstalled;
     $('engine-version').value = S.engine_version || '1.0.0';
     $('engine-changelog').value = S.engine_changelog || '';
     $('msix-mock').checked = !!S.msix_mock;
@@ -1047,8 +1077,7 @@ function render(){
     `feed ${S.feed_url || ''}\\n` +
     `app ${S.version} · engine ${S.engine_version || '?'} · build CEF ${S.cef ? 'found' : 'missing'} · ${engine}${S.msix_mock ? ' · MSIX mock' : ''}\\n` +
     `installs: ${(S.installed || []).map((i) =>
-      i.tag + (i.sidecar ? ' (engine bundled)' : ' (engine missing)') +
-      (i.engine_appdata ? ' + downloaded' : '')).join(', ') || '—'}`;
+      i.tag + (i.engine_appdata ? ' (engine in appdata)' : (i.sidecar ? ' (msix mock)' : ' (engine missing)'))).join(', ') || '—'}`;
   $('log').textContent = (S.requests || []).map((r) => `${r.at}  ${r.line}`).join('\\n') || '—';
 }
 function manifestValue(){
@@ -1069,7 +1098,7 @@ async function post(path, body){
 }
 async function saveManifest(){
   try {
-    await post('/api/config', {manifest: manifestValue(), engine_bundled: $('engine').checked});
+    await post('/api/config', {manifest: manifestValue(), engine_preinstalled: $('engine').checked});
     $('manifest-note').textContent = 'saved';
     await getState();
   } catch (e) { $('manifest-note').textContent = String(e); }
@@ -1101,7 +1130,7 @@ async function prepare(){
     await post('/api/prepare', {
       manifest: manifestValue(),
       flavor: $('flavor').value,
-      engine_bundled: $('engine').checked,
+      engine_preinstalled: $('engine').checked,
       engine_version: $('engine-version').value,
       engine_changelog: $('engine-changelog').value,
       msix_mock: $('msix-mock').checked,

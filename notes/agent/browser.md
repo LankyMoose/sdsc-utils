@@ -257,9 +257,11 @@ layout/gesture/mode code.
   state. Install/update is cancellable; an in-place update takes effect after
   restart. `SDSC_MSIX_ENGINE_DIR` mocks the optional package.
 - Packaging: main MSIX stays lean; `BrowserEngine.AppxManifest.xml` +
-  `pack-msix.ps1 -CefDir` emit the optional package. The resolver searches
-  `CEF_PATH`, portable `cef\` sidecars, the optional package, then the
-  `%APPDATA%\sdsc-utils` DLC store, then the debug build dir.
+  `pack-msix.ps1 -CefDir` emit the optional package. Standalone/portable
+  packages are **exe-only**; the engine installs into the
+  `%APPDATA%\sdsc-utils` DLC store. The resolver searches `CEF_PATH`, the
+  optional package, the APPDATA store, a legacy `cef\` sidecar, then the debug
+  build dir.
 
 ## Known gaps
 

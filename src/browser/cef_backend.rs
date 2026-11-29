@@ -54,9 +54,9 @@ pub(crate) fn loaded_engine_dir() -> Option<std::path::PathBuf> {
 
 /// Resolve the CEF runtime directory. Search order:
 /// 1. `CEF_PATH` (explicit/dev override; may point at the versioned parent).
-/// 2. `cef\` next to the executable (portable bundle).
-/// 3. The `BrowserEngine` optional MSIX package (`...\cef`).
-/// 4. The local versioned store (`cef-engine.current` → `cef-engine-<stamp>`).
+/// 2. The `BrowserEngine` optional MSIX package (`...\cef`).
+/// 3. The local versioned store (`cef-engine.current` → `cef-engine-<stamp>`).
+/// 4. A legacy `cef\` next to the executable (pre-APPDATA portable bundles).
 /// 5. The build-time `OUT_DIR` fallback (debug builds only).
 ///
 /// A directory is only accepted when the runtime files CEF must load exist;
@@ -68,11 +68,6 @@ pub fn resolve_engine_dir() -> Option<std::path::PathBuf> {
         candidates.push(path.join("cef_windows_x86_64"));
         candidates.push(path.join("cef"));
         candidates.push(path);
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("cef"));
     }
     // QA/dev mock of the optional MSIX package: same resolver slot as the
     // real package, so priority and managed-package behavior are testable
@@ -89,9 +84,17 @@ pub fn resolve_engine_dir() -> Option<std::path::PathBuf> {
     {
         candidates.push(local);
     }
+    // Legacy portable sidecar. New standalone packages are exe-only and use
+    // the versioned local store above; keep this after the store so an
+    // installed/updated engine always wins over an old sidecar.
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("cef"));
+    }
     // Build-time distribution directory. It exists on the build machine
     // (including `cargo run --release`); portable/Store installs resolve via
-    // the sidecar/package paths above instead. QA launches set
+    // the package/store paths above instead. QA launches set
     // `SDSC_CEF_NO_BUILD_FALLBACK` to simulate a clean machine.
     let build_fallback = !(cfg!(any(debug_assertions, feature = "qa-feed"))
         && std::env::var_os("SDSC_CEF_NO_BUILD_FALLBACK").is_some());
@@ -201,7 +204,7 @@ fn cef_dir() -> Option<std::path::PathBuf> {
     let dir = resolve_engine_dir();
     if dir.is_none() {
         crate::platform::app_log::warn(
-            "cef: runtime not found (portable sidecars, BrowserEngine package, or LocalAppData)",
+            "cef: runtime not found (BrowserEngine package, APPDATA store, or legacy sidecar)",
         );
     }
     dir

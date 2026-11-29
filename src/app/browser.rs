@@ -3761,8 +3761,8 @@ impl super::App {
 
 impl super::App {
     /// Re-check the optional engine package and spawn CEF if it appeared
-    /// (Store install completed while the app stayed open, dev download, or a
-    /// portable sidecar placed next to the exe).
+    /// (Store install completed while the app stayed open, dev download into
+    /// the APPDATA store, or a legacy portable sidecar next to the exe).
     #[cfg(feature = "cef-engine")]
     pub(crate) fn refresh_engine_status(&mut self) {
         if self.browser.engine.is_some() {
@@ -4042,7 +4042,8 @@ impl super::App {
             async move {
                 super::spawn_blocking(|| {
                     // Measure the runtime the resolver actually uses, not just
-                    // the local store (covers sidecar and MSIX/package dirs).
+                    // the local store (covers the APPDATA store, legacy
+                    // sidecar, and MSIX/package dirs).
                     let size = crate::browser::cef_backend::resolve_engine_dir()
                         .or_else(crate::browser::cef_backend::loaded_engine_dir)
                         .map(|path| crate::browser::engine_install::dir_size(&path))

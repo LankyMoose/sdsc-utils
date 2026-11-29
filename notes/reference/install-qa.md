@@ -28,15 +28,16 @@ zips, the CEF DLC zip, installed copies, and private `APPDATA` dirs.
   with the feature that lets a release binary honor the mock feed. Preparing
   runs in a background worker, so the page keeps polling and shows
   `building` → `packaging engine` → `installing` → `launching`.
-- **No CEF by default.** With **Bundle browser engine** unchecked, the staged
-  install contains only `sdsc-utils.exe` (plus the exe's non-CEF runtime) and
-  the private appdata has no `cef-engine`. The app binary delay-loads
+- **No CEF by default.** With **Preinstall engine in APPDATA** unchecked, the
+  staged install contains only `sdsc-utils.exe` (plus the exe's non-CEF
+  runtime) and the private appdata has no `cef-engine`. The app binary delay-loads
   `libcef.dll`, so it starts cleanly and Home shows Browser as not
   installed. **Apps → Browser → Install** downloads the engine zip from this
   server, verifies the SHA-256, extracts it under the private appdata, and
   attaches CEF in the same process — no relaunch required.
-- **Installed state.** Check **Bundle browser engine** to stage a full `cef\`
-  sidecar beside the exe. Use **Relaunch** to run the last install again; a
+- **Installed state.** Check **Preinstall engine in APPDATA** to copy the engine
+  into the private `%APPDATA%\sdsc-utils\cef-engine-qa` store; the portable zip
+  stays exe-only. Use **Relaunch** to run the last install again; a
   previously downloaded engine in the private appdata survives relaunches.
   Install and uninstall both show the active phase and an in-tile meter
   (`Downloading`, `Verifying`, `Installing`, `Uninstalling`); there is no
@@ -182,8 +183,8 @@ reuse it.
 ## Typical flow
 
 1. Set the version/manifest (default `v1.7.4`); the binary is 1.7.3.
-2. Leave **Bundle browser engine** unchecked; choose **Debug**; press
-   **Build & launch**. Home opens with no CEF sidecar and clean appdata.
+2. Leave **Preinstall engine in APPDATA** unchecked; choose **Debug**; press
+   **Build & launch**. Home opens with no engine and clean appdata.
 3. **Apps → Browser → Install** (X/Cross). The catalog downloads the local CEF
    zip, verifies the SHA-256, installs under the private `APPDATA`, and starts
    the engine. The Browser tile becomes usable.
@@ -192,8 +193,8 @@ reuse it.
 5. Set a new engine version, press **Publish update**, and reopen Home to
    test Update; cancel mid-download with Circle/Esc.
 6. **Relaunch** to exercise a process that finds the downloaded engine at boot.
-7. To test the already-installed layout, check **Bundle browser engine** and
-   **Rebuild install**, then **Build & launch**; the Browser tile is ready
+7. To test the already-installed layout, check **Preinstall engine in APPDATA**
+   and **Rebuild install**, then **Build & launch**; the Browser tile is ready
    immediately. Check **Mock MSIX engine package** for the managed-package path.
 8. Uninstall the engine from the apps menu, or **Rebuild install** / the
    `/api/clear` endpoint to reset the QA data.

@@ -18,10 +18,11 @@ contract is [browser.md](../agent/browser.md).
   pass them. Servo, its build prerequisites, `fetch.rs`, and the reader
   fallback are gone. `--no-default-features` is now a UI-only iteration
   build; a missing engine shows the install state, never a text page.
-- CEF ships as sidecar files next to the exe (`libcef.dll`, `*.pak`,
-  `locales/`, ANGLE/SwiftShader). A literal single `.exe` is impossible; the
-  packaging phase makes this one installer/bundle with an optional engine
-  package. The exe delay-loads `libcef.dll`, so a bundle with no engine is
+- CEF ships as runtime files (`libcef.dll`, `*.pak`, `locales/`,
+  ANGLE/SwiftShader) in the optional package's `cef\`, the `%APPDATA%` store,
+  or a legacy portable sidecar. A literal single `.exe` is impossible; new
+  standalone/portable packages are exe-only and let the catalog install the
+  engine. The exe delay-loads `libcef.dll`, so a bundle with no engine is
   runnable and the catalog can install it (and attach CEF) without a restart.
 
 ## Layout
@@ -107,8 +108,9 @@ CEF toolchain needs the pinned compiler.
 - CEF resources/locales: the distribution directory resolved by
   `cef::sys::get_cef_dir()` (`CEF_PATH` or build `OUT_DIR` for dev).
 - Packaging (phase 5): the optional `BrowserEngine` MSIX stores CEF under
-  `cef\`; the resolver checks that package path, portable `cef\`, and the
-  `%APPDATA%\sdsc-utils` DLC store before falling back to the build directory.
+  `cef\`. New standalone/portable packages are exe-only and install the engine
+  into the `%APPDATA%\sdsc-utils` DLC store. The resolver checks the package
+  path, the APPDATA store, then a legacy sidecar before the build directory.
 
 ## Known gaps
 
