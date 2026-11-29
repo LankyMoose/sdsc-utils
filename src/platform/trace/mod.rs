@@ -9,7 +9,7 @@
 //! - semantic user actions go to `actions.jsonl` and always get an outcome,
 //! - high-level actions are always recorded; lane detail is debug/full only.
 //!
-//! See `notes/tracing.md` for the schema and CLI recipes.
+//! See `notes/reference/tracing.md` for the schema and CLI recipes.
 
 mod cli;
 mod manifest;

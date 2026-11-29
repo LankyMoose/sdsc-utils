@@ -5,7 +5,14 @@ set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
-# Skip if nothing Rust-related is staged (avoid fmt on docs-only commits).
+if ! command -v python >/dev/null 2>&1; then
+  echo "error: python not found (required for scripts/check_docs.py)" >&2
+  exit 1
+fi
+echo "==> python scripts/check_docs.py"
+python scripts/check_docs.py
+
+# Skip fmt if nothing Rust-related is staged (docs-only commits).
 staged_rs="$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs' || true)"
 if [[ -z "${staged_rs}" ]]; then
   exit 0

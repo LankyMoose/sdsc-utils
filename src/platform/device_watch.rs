@@ -5,8 +5,8 @@
 //! session gates still decide truth. Platforms without a watcher return `false`
 //! and rely on the worker heartbeat cap (`HOT_ENUM_MAX_DEFER`).
 //!
-//! See `notes/device-arrival-watch.md` (plan) and
-//! `notes/hot-enumeration-freeze.md` (incident that motivated this).
+//! See `notes/agent/controller.md` (plan) and
+//! `notes/work/hot-enumeration-freeze.md` (incident that motivated this).
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

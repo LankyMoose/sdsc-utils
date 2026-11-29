@@ -1,5 +1,11 @@
 # Session tracing
 
+**Status:** living reference · **Last verified:** 2026-11-30 (`ea74ac7`)
+**When to read:** adding trace instrumentation, reading `SDSC_TRACE` sessions,
+using `--trace-*`/replay, or debugging pad/action delivery.
+**Contract:** [testing.md](../agent/testing.md). This note is the detailed tool
+reference.
+
 `app.log` is the human-facing warning/error stream. Session tracing is the
 structured record used to explain and replay user-visible behavior.
 

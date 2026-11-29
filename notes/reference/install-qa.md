@@ -1,5 +1,10 @@
 # Install QA console
 
+**Status:** living tooling · **Last verified:** 2026-11-30 (`ea74ac7`)
+**When to read:** exercising standalone install/update, the CEF DLC flow,
+private-appdata staging, or automated/quiet launches.
+**Contract:** [testing.md](../agent/testing.md) (automation rules).
+
 Local, loopback-only web console for exercising the standalone install and
 update flows without touching the real user data.
 

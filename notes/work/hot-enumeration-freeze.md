@@ -1,8 +1,11 @@
-# Hot enumeration freeze hides second-pad connects (open)
+# Hot enumeration freeze — latent issue
 
-**Status:** open (latent, pre-existing — NOT introduced by the incremental-poll work). Update in 1.7.0-architecture: the blind window is now bounded — `HOT_ENUM_MAX_DEFER` (20s heartbeat cap, `hid/worker.rs`) forces a refresh while hot, and the OS device-arrival watcher (`device_watch.rs`) fires list-only refresh hints (~1s). The test-matrix lessons below still apply.
-**When to read:** a pad connected while Launcher is open / input is hot never appears
-(no toast, no tray, no sample opens) until input goes cold. Index: [README.md](README.md).
+**Status:** mitigated, latent · **Last verified:** 2026-11-30 (`ea74ac7`)
+**When to read:** a pad connected while Launcher/Home is open and input is hot
+never appears (no toast, no tray, no sample opens) until input goes cold.
+**Contract:** [controller.md](../agent/controller.md). The 20 s
+`HOT_ENUM_MAX_DEFER` heartbeat and the OS arrival watcher bound the blind
+window; this note keeps the repro/lessons for the remaining latent risk.
 
 ## Repro (2026-10-07 session, `app.log`/`hid-trace.log` 13:2x, epoch base 17913327xx)
 

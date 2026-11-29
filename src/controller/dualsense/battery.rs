@@ -580,7 +580,7 @@ fn power_off_bluetooth_unlocked_timed(
 
     // Never mix unknown-identity interfaces into an exact match: if every
     // matched send fails, report failure rather than risk powering off a
-    // stranger's pad (see notes/hot-enumeration-freeze.md, power-off verdict).
+    // stranger's pad (see notes/work/hot-enumeration-freeze.md, power-off verdict).
     let candidates = if matched.is_empty() { unknown } else { matched };
 
     if candidates.is_empty() {

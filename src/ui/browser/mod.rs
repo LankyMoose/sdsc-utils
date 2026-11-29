@@ -1,8 +1,8 @@
 //! Browser app UI state and its standalone window view.
 //!
 //! v0 has one header row (Back / URL / Forward) above the page. See
-//! `notes/browser-embedding.md` for the engine/cursor contract and
-//! `notes/browser-home-pivot.md` for window ownership.
+//! `notes/agent/browser.md` for the engine/cursor contract and
+//! `notes/work/browser-home-pivot.md` for window ownership.
 
 pub mod cursor_surface;
 pub mod grid;

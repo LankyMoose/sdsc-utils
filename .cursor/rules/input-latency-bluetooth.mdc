@@ -11,7 +11,7 @@ When changing DualSense input sampling, nav, or HID I/O in this repo:
 
 1. Prefer an immediate input read over saving CPU or timer wakes. Do **not** insert a poll sleep to be polite to the system.
 2. Do **not** busy-spin: block in the HID read so the thread wakes when the next report arrives (`read_timeout(0)` to drain, then a short block ≈ one wired report interval when empty).
-3. While pad input is live (start screen, reopen gesture, Pad Input), keep the UI snapshot apply cadence in the same ballpark as the pad report rate (about 4ms wired).
+3. While pad input is live (Launcher/Home, reopen gesture, Pad Input), keep the UI snapshot apply cadence in the same ballpark as the pad report rate (about 4ms wired).
 
 ## Keep Bluetooth traffic low
 
@@ -24,4 +24,4 @@ When changing DualSense input sampling, nav, or HID I/O in this repo:
 
 8. This does **not** relax [debug-diagnostics.mdc](debug-diagnostics.mdc). Release builds stay quiet; gate investigation-volume traces with debug helpers.
 
-Hot-path battery from the input stream, silence drop, and Start rumble’s separate output handle: [`notes/hid-live-session.md`](notes/hid-live-session.md).
+Hot-path battery from the input stream, silence drop, and the separate rumble output handle: [`notes/agent/controller.md`](../../notes/agent/controller.md).

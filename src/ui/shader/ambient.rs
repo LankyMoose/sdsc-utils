@@ -355,7 +355,7 @@ pub fn reset_ambient_tuning() {
     set_time_scale(DEFAULT_TIME_SCALE);
 }
 
-/// Test lock for the process-wide tuning globals (see `notes/flaky-tests.md`):
+/// Test lock for the process-wide tuning globals (see `notes/agent/testing.md`):
 /// any debug test that mutates tuning must hold this while asserting, and
 /// tests that assert shipped-default visuals must hold it too. Release tests
 /// compile it to a pass-through (no tuning exists there).

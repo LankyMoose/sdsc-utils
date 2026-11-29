@@ -1,11 +1,15 @@
-# Windows toast (z-order, remount, slide vs Launcher)
+# Toast troubleshooting — z-order, remount, slide
 
-**Status:** do-not-regress. **When to read:** toast/Launcher present starvation, wrong toast content, connect-open races. Index: [README.md](README.md).
+**Status:** current + history · **Last verified:** 2026-11-30 (`ea74ac7`)
+**When to read:** toast/Launcher present starvation, wrong toast content,
+connect/open races, or toast z-order with Home/Settings/popup.
+**Contract:** [shell.md](../agent/shell.md) (toast hosting). This note keeps the
+bug history and grep tokens.
 
-> **Home pivot (phases 1–2):** Launcher and the standalone Browser window are
-> `Level::Normal`. The toast is the topmost shell surface, above Home.
-> `AfterToast::OpenStart` is now `OpenHome`, and auto-open targets Home.
-> The history below explains why the toast band must stay intact.
+The shared shell is kept in the topmost band in every mode; Home is raised above
+Settings/popup, and the toast is raised last above every shell surface. Auto-open
+targets Home (`AfterToast::OpenHome`). The history below explains why the toast
+band must stay intact.
 
 ## Toast Z-order vs Settings / Launcher freeze (Windows)
 
@@ -45,7 +49,7 @@ Cause (session `1790509148457`): a 500ms Launcher deadline fired **before** `pla
 
 Cause (session `1790510886493`): after the state machine landed, a **2s Placing wall-clock failsafe** treated a stale `ToastFrame` `raw_dt` (time since app boot / last toast) as “placement gave up.” Log: `Idle->Placing` → `Placing->Idle` + `start open` in the same second — toast never reached `SlidingIn`. Reconnect after intentional power-off then showed toast with `after=Nothing` because `LAUNCHER_CONNECT_COOLDOWN` armed on the power-off 1→0.
 
-Fix: pure presentation state machine in [`src/ui/toast/machine.rs`](../src/ui/toast/machine.rs). Phases `Placing → SlidingIn → Resting → SlidingOut`. **Placing is event-only** (`Frame` ignored for phase change; leave only on `Shown` or `Dismiss`) — **no placing wall-clock failsafe** (stays removed). Home opens only as an `OpenHome` effect from slide rest or dismiss finish. `RaiseInteractive` only after Resting. Placement uses `primary_toast_area()` immediately (no `monitor_size` hop). Intentional power-off sets `skip_next_connect_cooldown` only when that pad was the sole live controller, so the next reconnect can latch `OpenHome` again (unexpected disconnects still get the 5s ghost-flap cooldown; powering off one of several must not treat a sibling as a fresh 0→1). Do not put the toast on a second thread — iced presents on one UI thread.
+Fix: pure presentation state machine in [`src/ui/toast/machine.rs`](../../src/ui/toast/machine.rs). Phases `Placing → SlidingIn → Resting → SlidingOut`. **Placing is event-only** (`Frame` ignored for phase change; leave only on `Shown` or `Dismiss`) — **no placing wall-clock failsafe** (stays removed). Home opens only as an `OpenHome` effect from slide rest or dismiss finish. `RaiseInteractive` only after Resting. Placement uses `primary_toast_area()` immediately (no `monitor_size` hop). Intentional power-off sets `skip_next_connect_cooldown` only when that pad was the sole live controller, so the next reconnect can latch `OpenHome` again (unexpected disconnects still get the 5s ghost-flap cooldown; powering off one of several must not treat a sibling as a fresh 0→1). Do not put the toast on a second thread — iced presents on one UI thread.
 
 **Reopen gesture during latch:** `suppresses_reopen_gesture()` while `after == OpenHome` and phase is Placing/SlidingIn. During Placing, suppress lifts after ~60 Frame ticks (~1s) so a lost `Shown` cannot block the gesture forever; phase stays Placing and no `OpenHome` is emitted from that budget.
 

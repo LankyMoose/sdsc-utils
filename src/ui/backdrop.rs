@@ -4,7 +4,7 @@
 //! the shell nudges a process-wide utility clock at [`UTILITY_TICK`] (≤2fps)
 //! running at [`UTILITY_TIME_RATE`] of real time, so the accent-bloom breath
 //! and grain crawl instead of pulsing — a barely-there drift, not immersive
-//! motion. Full-motion ambient stays immersive-only (`notes/ui-refresh.md`,
+//! motion. Full-motion ambient stays immersive-only (`notes/work/ui-refresh.md`,
 //! decision 4: frozen *or ~2 fps* time, no continuous redraw from idle
 //! utility windows).
 //!

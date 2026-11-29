@@ -74,7 +74,7 @@ const SAMPLE_STALL_MS: u128 = Policy::DEFAULT.sample_stall_ms;
 const LIVE_SILENCE_TIMEOUTS: u32 = Policy::DEFAULT.live_silence_threshold;
 /// Upper bound on hot enumeration deferral: force `refresh_devices()` at least
 /// this often even while input is hot. Bounds the arrival blind window on every
-/// OS (see notes/hot-enumeration-freeze.md); a routine refresh costs ~10ms.
+/// OS (see notes/work/hot-enumeration-freeze.md); a routine refresh costs ~10ms.
 pub const HOT_ENUM_MAX_DEFER: Duration = Policy::DEFAULT.hot_enum_max_defer;
 /// Minimum gap between OS arrival-hint refreshes (burst collapse).
 const REFRESH_HINT_THROTTLE: Duration = Policy::DEFAULT.refresh_hint_throttle;

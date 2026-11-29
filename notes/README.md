@@ -1,35 +1,60 @@
-# Investigation notes
+# Notes
 
-Topic handoffs for agents. Prefer the matching sibling over appending unrelated sections to an existing note. New tooling or investigations: add a sibling here (and list it below), or extend the note whose topic matches.
+Documentation is organized by **document type**, not by topic alone:
 
-| Note | Status | Purpose | Open this when… |
-|------|--------|---------|-----------------|
-| [flaky-tests.md](flaky-tests.md) | playbook | Intermittent test failures: shared-global races, how to reproduce with `--test-threads`, what was ruled out | A test fails in CI but never locally; before adding a test that touches a `static` |
-| [ui-lockup-investigation.md](ui-lockup-investigation.md) | playbook | HID freeze / hitch-hunting: log paths, grep tokens, F7/F8, `hidapi_new` / `hidapi_refresh` stalls, shell-client mark honesty | Chasing UI/pad freezes, extending debug diagnostics, reading hitch marks |
-| [windows-bt-lightbar.md](windows-bt-lightbar.md) | historical | Windows DualSense BT lightbar silent no-ops (interrupt pad, control path, Steam claim) | Lightbar writes look `ok` but RGB does not change; BT output transport |
-| [windows-toast.md](windows-toast.md) | do-not-regress | Toast z-order, remount, slide state machine, 0→1 Launcher survive | Toast/Launcher present starvation, wrong toast content, connect-open races |
-| [refresh-navigation-work-order.md](refresh-navigation-work-order.md) | implemented (WO-1..WO-7; two WO-7 sub-items deferred) | Pull-model per-window refresh (OSK, toast, Launcher ambient, Browser tick, spinners) + shared menu-grade navigation/feedback/pad transport | Implementing independent redraw rates, OSK pull model, pad input throttling, or standard controller navigation |
-| [navigation-dispatcher-work-order.md](navigation-dispatcher-work-order.md) | open (investigation complete) | Policy layer above `NavBank`: one navigation dispatcher, no-wrap lists, outcome-based feedback, held-analog sampling; fixes double close cue and invalid-action cues | Nav rules/cues, Browser tabs/bookmarks, Home apps, held stick, or adding a controller surface |
-| [pull-model.md](pull-model.md) | current contract | One clock + latest snapshot + discrete actions per surface; `FrameDemand`, `Timeline`, `latest_reading`, time-derived holds, toast union geometry | Adding a window clock, animated widget, hold meter, cursor consumer, or overlay window |
-| [tracing.md](tracing.md) | tooling | Idle-redraw counters (`SDSC_DEBUG_REDRAW`), pad action vs analog trace, QA commands | Proving a window is idle, debugging pad delivery, adding refresh QA |
-| [launcher-immersive.md](launcher-immersive.md) | do-not-regress | Immersive Launcher cover, chord latch, Options settings, art; controllers live in Home dock | Immersive cover, reopen chord, Launcher settings panel, Home controllers dock |
-| [hid-live-session.md](hid-live-session.md) | do-not-regress | Hot-path battery from input stream, silence drop, Launcher rumble handle | Live pad sampling, disconnect while BT still listed, rumble vs lightbar handles |
-| [controller-links.md](controller-links.md) | implemented (manual QA remaining) | USB + Bluetooth as a link set on one `ControllerStatus`; link proof/merge, lucide badges, Bluetooth link termination via feature report 0x08 | Changing controller connection state, dedupe, `power_off`, or adding a connection badge/action |
-| [hot-enumeration-freeze.md](hot-enumeration-freeze.md) | open (latent) | Second-pad connects invisible while input is hot; bounded by `HOT_ENUM_MAX_DEFER` + device-arrival watcher | A pad connected while Launcher is open never appears until input goes cold |
-| [device-arrival-watch.md](device-arrival-watch.md) | implemented | OS arrival watcher firing list-only refresh hints while input is hot (Windows `CM_Register_Notification`, Linux `/dev`, macOS heartbeat) | Device connect timing, hot enumeration, watcher registration/lifetime |
-| [wgpu-image-atlas-crash.md](wgpu-image-atlas-crash.md) | do-not-regress | iced/wgpu image-atlas `create_renderer` panic | Tray panic + `crash-restart`, atlas / `Texture::create_view` |
-| [transparent-windows-dx12.md](transparent-windows-dx12.md) | historical | Why transparent windows go black under DX12; Vulkan validation | Rounded/glass windows show black corners; backend choice |
-| [ui-refresh.md](ui-refresh.md) | in progress | 1.7.0 restyle plan: immersive language for popup/Settings/toasts/compact Launcher; Vulkan-first backend | Restyling any non-immersive window, theme tokens, corner strategy |
-| [shell-known-stale.md](shell-known-stale.md) | fixed in 1.7.0 | Shell popup showed stale remembered `%` after full-charge + unplug (service/disk correct); service↔shell `known` sync gap | Popup `%` disagrees with toast / `controllers.json` after a charge cycle; history of the retained-snapshot fix |
-| [multi-controller.md](multi-controller.md) | implemented | Driver seam for a 2nd controller family: `ControllerDriver` + `Capabilities` registry, lightbar/rumble/power-off as optional backends, fork cookbook | Adding Xbox/DualShock/Switch support; touching lightbar, rumble, or `capabilities` branches |
-| [session-snapshot.md](session-snapshot.md) | superseded (single-process cutover) | Service-owned session: retained snapshot protocol, intents, IPC handshake rules, single-writer files, debug emulator ownership | Historical rationale only; the protocol no longer exists |
-| [browser-embedding.md](browser-embedding.md) | current (CEF) | Browser app: CEF OSR worker + suspend contract, DOM target bridge, cursor, stable frame texture, tabs/grid, Windows build prereqs, `cef-engine` feature | Browser window, engine worker, cursor/targets, suspend/resume, tabs/grid, CEF build/packaging |
-| [browser-security-work-order.md](browser-security-work-order.md) | landed (phases 1–2; phase 3 deferred) | Deny-by-default CEF permissions, cross-site navigation guard/interstitial with remembered decisions, and `adblock-rust` network filtering; list sourcing/licensing and phases | Browser security, permissions, redirect/phishing hardening, ad/tracker blocking, or filter-list policy |
-| [browser-frame-shell-reveal-work-order.md](browser-frame-shell-reveal-work-order.md) | open (investigation complete) | CEF `FrameSlot` has no UI wake (browser FPS collapses when cursor idles); shell reveal gate is a redraw event, not a presented entrance frame; QA asserts logs, not pixels | Browser frame cadence, CEF paint delivery, PS reveal/first-frame flashes, redraw or reveal QA gaps |
-| [browser-tab-grid.md](browser-tab-grid.md) | current | Tabs view: headerless 4×3 pages, plus card first, draw-time FLIP over FrameSlot textures, NavBank-driven analog card focus, bookmark strip/island, multi-tab persistence | Browser tabs model, view, pagination, bookmarks, transitions |
-| [cef-api.md](cef-api.md) | reference | CEF 156 API map: history, navigation, handlers, thread rules, local headers/docs links, project status | Looking up a CEF capability or adding browser functionality |
-| [browser-home-pivot.md](browser-home-pivot.md) | in progress (phases 0–5, DLC partial) | Browser/Launcher/Home as peer screens, PS hide/resume + Circle-to-Home, managed apps, CEF OSR engine, Store/standalone DLC | Touching Launcher/browser/Home ownership, PS/Circle screen transitions, app catalog, CEF backend, or MSIX/DLC packaging |
-| [controller-os-handoff.md](controller-os-handoff.md) | v0 landed; app-process split reverted | Controller OS model: Browser as a managed in-process app, system OSK (simple QWERTY), hosted UI/action contract, Browser v0 chrome removal | Starting the Browser v0 chrome removal, system OSK, app/action contract, or app-process split |
-| [single-process-browser.md](single-process-browser.md) | decision | Why the `sdsc-browser` add-on process/protocol/install flow was reverted; in-process Browser + CEF engine DLC; input/launch/lifecycle findings | Proposing a Browser process split, app protocol, or Home-managed app packages; Browser input or launch latency regressions |
-| [browser-osk.md](browser-osk.md) | superseded | Superseded by [controller-os-handoff.md](controller-os-handoff.md): OSK is now a system input method, not a Browser component | Historical browser-coupled OSK only; use the handoff note |
-| [install-qa.md](install-qa.md) | tooling | Loopback install QA console: mock GitHub release feed, portable stage/install/launch, CEF DLC zip, private APPDATA, QA env overrides | Testing the standalone install/update/engine flows |
+| Layer | Purpose | Authority |
+|---|---|---|
+| [`agent/`](agent/) | Current subsystem contracts | Normative. Read the matching contract before changing that subsystem. |
+| [`reference/`](reference/) | Living deep-dives and tooling | Current detail. Read only when the contract links you here. |
+| [`work/`](work/) | Open or deferred work | Plans and investigations. Not a description of current behavior. |
+| Git history | Landed work orders, fixed bugs, superseded designs | Narrative only. Do not treat removed notes as current. |
+
+**Read only what your task touches.** Do not load unrelated contracts. If a
+task spans subsystems, read each matching contract.
+
+## Current contracts
+
+| Contract | Open when you touch… |
+|---|---|
+| [shell.md](agent/shell.md) | The shared shell HWND, Home, Launcher, PS/Circle screen behavior, focus recovery, backdrop, shell cursor, toast hosting, screen transitions. |
+| [browser.md](agent/browser.md) | Browser window, CEF engine, tabs/grid, bookmarks, URL editing, page cursor/input, security, system OSK, Browser DLC. |
+| [controller.md](agent/controller.md) | HID polling/sampling, battery/lightbar, USB+Bluetooth links, pad input transport, emulator, multi-controller seam. |
+| [navigation.md](agent/navigation.md) | Focus movement, no-wrap lists, menu/dropdown behavior, held-stick repeat, cue ownership. |
+| [rendering.md](agent/rendering.md) | Per-window clocks, animated widgets, cursor/scroll integration, shaders, theme, reduced motion, transparency/backend. |
+| [testing.md](agent/testing.md) | CI order, tests, flaky tests, automated/offscreen QA, visual captures, diagnostics/tracing. |
+
+## Reference
+
+| Note | Use for |
+|---|---|
+| [browser-engine.md](reference/browser-engine.md) | CEF layout, DOM/cursor internals, build prerequisites, runtime paths, engine gaps. |
+| [cef-api.md](reference/cef-api.md) | CEF 156 API map, thread/ownership rules, adding a browser capability. |
+| [launcher-immersive.md](reference/launcher-immersive.md) | Launcher enter ceremony, idle/sleep, art pipeline, strip/position-rail mechanics. |
+| [toast-troubleshooting.md](reference/toast-troubleshooting.md) | Toast z-order, remount, slide, connect/open races, grep tokens. |
+| [tracing.md](reference/tracing.md) | `SDSC_TRACE` sessions, redraw counters, pad/action traces, replay CLI. |
+| [install-qa.md](reference/install-qa.md) | Loopback install/update console, CEF DLC flow, private appdata, QA env. |
+| [ui-lockup-playbook.md](reference/ui-lockup-playbook.md) | Chasing UI/pad freezes, hitch marks, HID stalls, log signatures. |
+| [wgpu-atlas-crash.md](reference/wgpu-atlas-crash.md) | Image-atlas panic, crash-restart, atlas/transparent-window stress. |
+| [single-process-browser.md](reference/single-process-browser.md) | Why the Browser add-on process was reverted; do not reintroduce IPC without a packaging requirement. |
+
+## Open work
+
+| Note | Status |
+|---|---|
+| [browser-frame-shell-reveal.md](work/browser-frame-shell-reveal.md) | Open: CEF frame wake + first-visible shell reveal gate. |
+| [browser-home-pivot.md](work/browser-home-pivot.md) | In progress: Store/optional-package DLC and packaging. |
+| [browser-security-phase3.md](work/browser-security-phase3.md) | Deferred: cosmetic filtering, list updates, decision UI, safe browsing. |
+| [hot-enumeration-freeze.md](work/hot-enumeration-freeze.md) | Mitigated/latent: second-pad discovery while input is hot. |
+| [ui-refresh.md](work/ui-refresh.md) | In progress: remaining popup/Settings/toast restyle phases. |
+
+## Conventions
+
+- Every note starts with **Status**, **Last verified**, and **When to read**.
+  Contracts also list **Owns**, **Reference**, and **Open work**.
+- One canonical home per invariant: the contract states it, references explain
+  mechanics, work notes describe what is not done yet. Do not copy the same rule
+  into all three.
+- When a work order lands or a bug is fixed, move its durable rules into the
+  matching contract and delete the work note. Git history keeps the narrative.
+- Run `python scripts/check_docs.py` after moving/renaming notes or changing
+  documented paths/symbols.

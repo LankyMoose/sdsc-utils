@@ -1,16 +1,21 @@
-# UI lock-up / HID fight investigation (2026-09-23)
+# UI lock-up / HID fight playbook
 
-**Status:** playbook. **When to read:** chasing UI/pad freezes, extending debug diagnostics, reading hitch marks. Index: [README.md](README.md).
-
-**Related notes:** [windows-bt-lightbar.md](windows-bt-lightbar.md) · [windows-toast.md](windows-toast.md) · [launcher-immersive.md](launcher-immersive.md) · [hid-live-session.md](hid-live-session.md) · [wgpu-image-atlas-crash.md](wgpu-image-atlas-crash.md)
+**Status:** playbook · **Last verified:** 2026-11-30 (`ea74ac7`)
+**When to read:** chasing UI/pad freezes, extending debug diagnostics, or
+reading hitch marks.
+**Contracts:** [testing.md](../agent/testing.md) (diagnostics),
+[controller.md](../agent/controller.md) (HID sampling).
+**Related:** [toast-troubleshooting.md](toast-troubleshooting.md),
+[launcher-immersive.md](launcher-immersive.md),
+[wgpu-atlas-crash.md](wgpu-atlas-crash.md)
 
 Hand-off notes. **Fix landed (reuse HidApi):** worker keeps one long-lived `HidApi`, refreshes via `refresh_devices()` on a throttle (not every sample), shares that api into Poll/Identify/lightbar/power-off, **does not clear** the input snapshot on Poll, publishes presence paths for the UI tick (no UI-thread `HidApi::new`), runs process enum via `Task::perform`, and Identify is **4 flashes / 1s** (`IDENTIFY_FLASH_COUNT=4`, `IDENTIFY_FLASH_MS=125`).
 
 **Follow-up (2026-10):** hot-path `hidapi_refresh` stall — while `input_hot` and pads are already open, skip blocking `refresh_devices()` so Windows enum cannot freeze the ~4ms sample loop; presence still refreshes when cold or when no handles are open. Shell-client F8 no longer reports local `NeverPublished` (service owns HID); marks use last IPC pad/controllers context + `client=1`.
 
-**Diagnostics are debug-build only** (`cfg(debug_assertions)`): `hid-trace.log`, hitch F7/F8 + report buttons, worker phase watchdog / `enter_op` traces, and investigation-volume `hid-diag:` / `ui-diag:` lines no-op or omit in `--release`. Future agents: see [`.cursor/rules/debug-diagnostics.mdc`](../.cursor/rules/debug-diagnostics.mdc) — new work must include a similar level of non-release diagnostics.
+**Diagnostics are debug-build only** (`cfg(debug_assertions)`): `hid-trace.log`, hitch F7/F8 + report buttons, worker phase watchdog / `enter_op` traces, and investigation-volume `hid-diag:` / `ui-diag:` lines no-op or omit in `--release`. Future agents: see [`.cursor/rules/debug-diagnostics.mdc`](../../.cursor/rules/debug-diagnostics.mdc) — new work must include a similar level of non-release diagnostics.
 
-Historical evidence of the ~5s freezes is preserved below (`last_op=hidapi_new`, later `last_op=hidapi_refresh`). BT lightbar silent no-ops (closed): [windows-bt-lightbar.md](windows-bt-lightbar.md).
+Historical evidence of the ~5s freezes is preserved below (`last_op=hidapi_new`, later `last_op=hidapi_refresh`). BT lightbar silent no-ops (closed): [controller.md](../agent/controller.md).
 
 ## Symptoms (pre-fix)
 
@@ -26,7 +31,7 @@ Historical evidence of the ~5s freezes is preserved below (`last_op=hidapi_new`,
 | `%APPDATA%\sdsc-utils\app.log` | Edge summaries, second timestamps, 1 MB rotate → `app.log.1` |
 | `%APPDATA%\sdsc-utils\hid-trace.log` | Every HID open / write / read, **ms** timestamps, 16 MB rotate → `hid-trace.log.1` |
 
-Logger: [`src/app_log.rs`](../src/platform/app_log.rs). Phase + watchdog: [`src/hid_diag.rs`](../src/controller/hid/diag.rs).
+Logger: [`src/platform/app_log.rs`](../../src/platform/app_log.rs). Phase + watchdog: [`src/controller/hid/diag.rs`](../../src/controller/hid/diag.rs).
 
 ## Known internal causes (historical)
 
@@ -63,7 +68,7 @@ Shell client mode has no local `INPUT_SNAPSHOT` (`shell: client mode (service ow
 - `hid-diag: slow op=hid_trace_io` — sync append to the trace file took ≥50ms
 - `hid-diag: worker stall ...` — watchdog (also in `app.log`)
 - `HITCH_MARK`
-- Lightbar transport / `bytes=547 expected=78` — see [windows-bt-lightbar.md](windows-bt-lightbar.md)
+- Lightbar transport / `bytes=547 expected=78` — see [controller.md](../agent/controller.md)
 
 ### `app.log`
 
@@ -76,11 +81,11 @@ Shell client mode has no local `INPUT_SNAPSHOT` (`shell: client mode (service ow
 - `ui-diag: shell cursor hide|show` — idle cursor hide shared by Home/Browser/Launcher (debug builds)
 - `HITCH_MARK kind=lightbar|input source=hotkey|button` — shell client also `client=1`
 - `shell: client mode (service owns HID + tray)` — local snapshot is unused; do not trust `NeverPublished` on F8 without `client=1`
-- `PANIC at file:line:col: …` — custom hook in [`app_log::init`](../src/platform/app_log.rs); required because `windows_subsystem = "windows"` discards stderr panic text (exit 101 with an empty console)
+- `PANIC at file:line:col: …` — custom hook in [`app_log::init`](../../src/platform/app_log.rs); required because `windows_subsystem = "windows"` discards stderr panic text (exit 101 with an empty console)
 - `PANIC_BACKTRACE …` — capped `Backtrace::force_capture()` right after `PANIC at` (all builds); use to tell iced atlas/main-thread from the image worker
-- `crash-restart: scheduled` / `launching` / `giving up after N` — panic hook arms a delayed self-relaunch ([`crash_restart`](../src/platform/crash_restart.rs)); budget file `crash-restart.json` caps 3 restarts / 10 min
+- `crash-restart: scheduled` / `launching` / `giving up after N` — panic hook arms a delayed self-relaunch ([`crash_restart`](../../src/platform/crash_restart.rs)); budget file `crash-restart.json` caps 3 restarts / 10 min
 - `crash-restart: notice toast` — post-relaunch (or `--test-crash-toast`) one-shot toast with bug icon; `notice` flag in `crash-restart.json`
-- **Sibling:** wgpu `iced_wgpu::image texture atlas` / `Texture::create_view` panics (seen on **v1.4.1** after the stable-Rgba mitigation) → [`wgpu-image-atlas-crash.md`](wgpu-image-atlas-crash.md). Not fixed by toast/Launcher slide latch work.
+- **Sibling:** wgpu `iced_wgpu::image texture atlas` / `Texture::create_view` panics (seen on **v1.4.1** after the stable-Rgba mitigation) → [`wgpu-atlas-crash.md`](wgpu-atlas-crash.md). Not fixed by toast/Launcher slide latch work.
 
 ## How to tell causes apart
 
@@ -249,7 +254,7 @@ No `last_op=hidapi_new` / `slow op=hidapi_new ms=5xxx` in this window — felt h
 
 ### Side notes
 
-- BT writes still log `ok bytes=547 expected=78` (see [windows-bt-lightbar.md](windows-bt-lightbar.md)).
+- BT writes still log `ok bytes=547 expected=78` (see [controller.md](../agent/controller.md)).
 - Shorter `slow op=hidapi_new ms=50–166` also appear; user-visible multi-second freezes match the **~5010ms** completions.
 - Pre-watchdog Hitch 1 `Identify total_ms=6791` is consistent with a ~5s `hidapi_new` buried inside Identify flash reopen/enumerate.
 
@@ -283,12 +288,12 @@ the felt hitch was the stall below, marked late.
 
 The hot-deferral from cause D is working (`hidapi_refresh deferred input_hot=1`
 throughout the session), but `HOT_ENUM_MAX_DEFER` (20s heartbeat cap,
-[`policy.rs`](../src/controller/hid/policy.rs), `worker.rs:433-448`
+[`policy.rs`](../../src/controller/hid/policy.rs), `worker.rs:433-448`
 `ensure_all_pads`) punched through: once the cap went overdue, the blocking
 `HidApi::refresh_devices()` ran **on the sample thread inside a Poll command**
 (`total_ms=5074`, all of it the refresh). The ~4ms sample loop and UI pad-input
 both starved for 5s. This is the heartbeat fix from
-[hot-enumeration-freeze.md](hot-enumeration-freeze.md) working as designed for
+[hot-enumeration-freeze.md](../work/hot-enumeration-freeze.md) working as designed for
 discovery but carrying the old blocking cost.
 
 ### Chronic layer (same session)

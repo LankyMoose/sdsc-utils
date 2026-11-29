@@ -136,7 +136,7 @@ pub fn reset_kenburns_tuning() {
 }
 
 /// Test lock for the process-wide ken-burns globals (see
-/// `notes/flaky-tests.md`). Release tests compile it to a pass-through.
+/// `notes/agent/testing.md`). Release tests compile it to a pass-through.
 #[cfg(test)]
 pub(crate) fn with_pose_test_lock<R>(f: impl FnOnce() -> R) -> R {
     #[cfg(debug_assertions)]

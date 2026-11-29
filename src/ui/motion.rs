@@ -14,7 +14,7 @@
 //! clocks run unchanged. The OS probe ([`system_animations_enabled`]) reads
 //! Windows' "Show animations" toggle (`SPI_GETCLIENTAREAANIMATION`); every
 //! other OS has no equivalent probe and reports animations off (documented in
-//! `notes/ui-refresh.md`), so `System` means reduced motion there.
+//! `notes/work/ui-refresh.md`), so `System` means reduced motion there.
 
 use std::time::{Duration, Instant};
 
@@ -301,7 +301,7 @@ pub fn advance_capped(
 /// animations on (full motion) so a transient API error cannot freeze the UI.
 ///
 /// Non-Windows: no equivalent probe exists; reports animations off, so the
-/// `System` preference means reduced motion there (see `notes/ui-refresh.md`).
+/// `System` preference means reduced motion there (see `notes/work/ui-refresh.md`).
 pub fn system_animations_enabled() -> bool {
     #[cfg(windows)]
     {

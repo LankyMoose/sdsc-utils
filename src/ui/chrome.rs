@@ -1,6 +1,6 @@
 //! Window chrome for utility windows (popup, Settings).
 //!
-//! One decision point for the corner strategy (`notes/ui-refresh.md`):
+//! One decision point for the corner strategy (`notes/work/ui-refresh.md`):
 //!
 //! - **Alpha-capable backend** (Vulkan; [`wgpu_diag::alpha_composite`]): the
 //!   window is transparent, the backdrop shader masks its own rounded corners

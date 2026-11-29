@@ -1,8 +1,11 @@
 # Single-process Browser (add-on split reverted)
 
-**Status:** decision (2026-11-26). **When to read:** before proposing a Browser
-process split, an app protocol, or Home-managed app packages; when input
-latency or Browser launch time regresses.
+<!-- check-docs: allow-missing: this note names files removed by the reverted experiment. -->
+
+**Status:** decision · **Last verified:** 2026-11-30 (`ea74ac7`)
+**When to read:** before proposing a Browser process split, an app protocol, or
+Home-managed app packages; when input latency or Browser launch time regresses.
+**Contract:** [browser.md](../agent/browser.md).
 
 ## Decision
 

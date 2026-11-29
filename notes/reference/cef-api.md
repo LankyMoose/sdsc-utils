@@ -1,8 +1,11 @@
 # CEF API map
 
-**Status:** living reference. Checked against `cef = 156.7.0` / CEF
-`156.0.31` (Chromium 156). Update this note whenever the `cef` dependency or a
-browser capability changes.
+**Status:** living reference · **Checked against:** `cef = 156.7.0` / CEF
+`156.0.31` (Chromium 156) · **Last verified:** 2026-11-30 (`ea74ac7`)
+**When to read:** looking up a CEF capability, adding browser functionality, or
+checking thread/ownership rules.
+**Contract:** [browser.md](../agent/browser.md). Update this note whenever the
+`cef` dependency or a browser capability changes.
 
 **When to read:** adding or changing anything that talks to the CEF engine:
 navigation, history, tabs/popups, favicons, find, zoom, fullscreen, downloads,
@@ -93,7 +96,7 @@ Status legend:
 | DevTools | `BrowserHost::ShowDevTools`, `ExecuteDevToolsMethod`, `DevToolsMessageObserver` | none | **wrapper only** | — |
 | Accessibility | `AccessibilityHandler::OnAccessibilityTreeChange`; `BrowserHost::SetAccessibilityState` | accessibility | **custom** (DOM query) | `src/browser/dom.rs` |
 | Keyboard / mouse / wheel | `BrowserHost::SendKeyEvent`, `SendMouseClickEvent`, `SendMouseMoveEvent`, `SendMouseWheelEvent`; `DisplayHandler::OnCursorChange` | none | **partial**: keyboard text (`RAWKEYDOWN`+`CHAR`+`KEYUP`), pad trusted clicks, hardware left click/drag/double/triple, wheel, cursor shapes; no right/middle or context menu | `src/browser/cef_backend.rs` |
-| IME | `BrowserHost::ImeSetComposition`, `ImeCommitText`, `ImeFinishComposingText`, `ImeCancelComposition` | none | **wired** page composition via `ime_bridge`; commit uses composition+finish | `notes/browser-osk.md` |
+| IME | `BrowserHost::ImeSetComposition`, `ImeCommitText`, `ImeFinishComposingText`, `ImeCancelComposition` | none | **wired** page composition via `ime_bridge`; commit uses composition+finish | `../agent/browser.md` |
 | OSR paint | `RenderHandler::OnPaint`; `OnAcceleratedPaint` | render | **wired** (CPU L1; accelerated not wired) | `src/browser/cef_backend.rs` |
 | Cookies / cache / profile | `CookieManager`, `RequestContext`, `Settings.root_cache_path` | settings | **wired** (CEF defaults) | `src/browser/cef_backend.rs:initialize_cef` |
 | Preferences | `PreferenceManager`, `PreferenceObserver`, `PreferenceRegistrar` | preferences | **wrapper only** | — |
@@ -260,7 +263,7 @@ Implementation notes (`src/browser/cef_backend.rs`):
 6. Add UI state/message handling (`src/ui/browser/`, `src/app/browser.rs`).
 7. Add a trace action/outcome and a replay step if the action is user-visible.
 8. Add tests; run `bash scripts/ci.sh`.
-9. Update the capability matrix above and `notes/browser-embedding.md`.
+9. Update the capability matrix above and `browser-engine.md`.
 
 Keep new work inside the existing `EngineCommand` / `EngineEvent` seam. Do not
 add a second CEF/CEF-like engine layer per feature.

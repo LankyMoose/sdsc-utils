@@ -3,7 +3,7 @@
 //! Owns the standalone Browser window: panel, engine handle, capability flag,
 //! pad/key routing, URL editor, and the browser-only D-pad stepper. The window
 //! renders a one-row header (Back / URL / Forward) above the CEF page; see
-//! `notes/browser-embedding.md` for the engine/cursor contract.
+//! `notes/agent/browser.md` for the engine/cursor contract.
 
 use crate::browser::engine::{EngineCommand, EngineHandle};
 use crate::domain::navigation::{ActionOutcome, NavCue};

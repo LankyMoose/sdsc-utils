@@ -55,7 +55,7 @@ pub const RADIUS: f32 = 2.0;
 /// Legacy small corner radius (pre-1.7.0 chrome). Prefer [`radius`].
 pub const RADIUS_SM: f32 = 1.0;
 
-/// Corner radius scale for the immersive language (`notes/ui-refresh.md`).
+/// Corner radius scale for the immersive language (`notes/work/ui-refresh.md`).
 ///
 /// Nest concentric corners as `inner = outer − padding`, never the same value
 /// for a panel and its children.

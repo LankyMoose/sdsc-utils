@@ -1,8 +1,9 @@
 # wgpu iced image atlas crash
 
-**Status:** do-not-regress. **When to read:** tray panic + `crash-restart`, atlas / `Texture::create_view`. Index: [README.md](README.md).
-
-Handoff / investigation notes for the iced/wgpu image-atlas panic.
+**Status:** do-not-regress · **Last verified:** 2026-11-30 (`ea74ac7`)
+**When to read:** tray panic + `crash-restart`, iced/wgpu atlas panic,
+`Texture::create_view`, or transparent-window stress.
+**Contract:** [rendering.md](../agent/rendering.md) (backend/atlas checks).
 
 ## Symptom
 

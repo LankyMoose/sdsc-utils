@@ -63,7 +63,7 @@ pub fn context_line() -> String {
 /// the same GPU Vulkan wins; when Vulkan is missing or cannot present to the
 /// window surface, `request_adapter` falls through to DX12 on its own. Only
 /// Vulkan composites per-pixel alpha for HWND surfaces — see
-/// `notes/transparent-windows-dx12.md`.
+/// `notes/agent/rendering.md`.
 #[cfg(windows)]
 const PREFERRED_BACKENDS: &str = "vulkan,dx12";
 

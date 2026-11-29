@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Shared local + GitHub Actions checklist (fmt, clippy, test, build).
+# Shared local + GitHub Actions checklist (docs, fmt, clippy, test, build).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+if ! command -v python >/dev/null 2>&1; then
+  echo "error: python not found (required for scripts/check_docs.py)" >&2
+  exit 1
+fi
 if ! rustfmt --version >/dev/null 2>&1; then
   echo "error: rustfmt not found. Install with: rustup component add rustfmt" >&2
   exit 1
@@ -13,6 +17,9 @@ if ! cargo clippy --version >/dev/null 2>&1; then
   echo "error: clippy not found. Install with: rustup component add clippy" >&2
   exit 1
 fi
+
+echo "==> python scripts/check_docs.py"
+python scripts/check_docs.py
 
 echo "==> cargo fmt --all -- --check"
 cargo fmt --all -- --check

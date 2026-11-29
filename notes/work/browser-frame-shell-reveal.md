@@ -1,14 +1,14 @@
 # Work order: browser frame cadence + shell reveal presentation
 
-**Status:** open. Investigation complete 2026-11-28. No source changes yet.
-**Baseline:** `60c943a` (`browser/main`).
-**Scope:** BF-1 (CEF frame wake) and RV-2 (shell reveal presentation gate),
-plus the QA that must actually prove both. Phase 3 browser security, ad
-filtering, tab-state refactors, and unrelated shell feedback are out of scope.
-**Related:** [pull-model.md](pull-model.md),
-[shell-feedback-transition-work-order.md](shell-feedback-transition-work-order.md),
-[browser-embedding.md](browser-embedding.md),
-[tracing.md](tracing.md).
+**Status:** open · Investigation complete 2026-11-28; no source changes yet.
+**Last verified:** 2026-11-30 (`ea74ac7`) · **Baseline:** `60c943a`
+**When to read:** fixing Browser frame cadence with an idle cursor, or a
+first-visible PS frame that shows a settled pose before the entrance.
+**Contracts:** [browser.md](../agent/browser.md),
+[shell.md](../agent/shell.md), [rendering.md](../agent/rendering.md),
+[testing.md](../agent/testing.md).
+**Out of scope:** phase 3 security, ad filtering, tab-state refactors, unrelated
+shell feedback.
 
 ## 1. Symptoms
 
