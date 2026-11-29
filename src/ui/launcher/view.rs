@@ -3948,6 +3948,7 @@ pub fn view<'a>(
     stage_w: f32,
     settings_snapshot: &crate::ui::launcher::settings::LauncherSettingsSnapshot,
     paused: bool,
+    shell_veil: f32,
     #[cfg(debug_assertions)] debug_bounds: bool,
 ) -> Element<'a, LauncherMessage> {
     crate::ui::launcher::immersive::view(
@@ -3959,6 +3960,7 @@ pub fn view<'a>(
         settings_snapshot,
         settings_snapshot.immersive_layout,
         paused,
+        shell_veil,
         #[cfg(debug_assertions)]
         debug_bounds,
     )

@@ -2057,14 +2057,25 @@ impl App {
                 || self.home_visible
                 || (self.session.prefs.perf_throttle_immersive
                     && !self.launcher_state.needs_frames());
+            // Shared shell transition: the Launcher is full-bleed. Never
+            // scale or resize its view; only fade a black veil using the same
+            // panel alpha Home and Browser animate. The view needs the veil
+            // up front: Float glyphs paint above every normal stack sibling,
+            // so hints must flatten when this scrim is present.
+            let now = Instant::now();
+            let mut shell = self.resolved_shell_frame(self.launcher_shell_anim, now);
+            // The Launcher fades its own veil, never the shared backdrop.
+            shell.backdrop_alpha = 0.0;
+            let shell_veil = 1.0 - shell.panel.alpha.clamp(0.0, 1.0);
             let start = launcher_view::view(
                 &self.launcher_state,
-                Instant::now(),
+                now,
                 self.session.prefs.launcher_clock_enabled,
                 stage_h,
                 stage_w,
                 &settings_snapshot,
                 ambient_paused,
+                shell_veil,
                 #[cfg(debug_assertions)]
                 self.debug_layout_bounds,
             )
@@ -2086,19 +2097,12 @@ impl App {
                 Some(toast) => stack![start, toast].width(Fill).height(Fill).into(),
                 None => start,
             };
-            // Shared shell transition: the Launcher is full-bleed. Never
-            // scale or resize its view; only fade a black veil using the same
-            // panel alpha Home and Browser animate.
-            let mut shell = self.resolved_shell_frame(self.launcher_shell_anim, Instant::now());
-            // The Launcher fades its own veil, never the shared backdrop.
-            shell.backdrop_alpha = 0.0;
             self.note_shell_draw(shell);
-            let veil = 1.0 - shell.panel.alpha.clamp(0.0, 1.0);
-            let start: Element<'_, Message> = if veil > 0.001 {
+            let start: Element<'_, Message> = if shell_veil > 0.001 {
                 let scrim = container(space())
                     .width(Fill)
                     .height(Fill)
-                    .style(crate::ui::theme::scrim(veil));
+                    .style(crate::ui::theme::scrim(shell_veil));
                 stack![start, scrim].width(Fill).height(Fill).into()
             } else {
                 start

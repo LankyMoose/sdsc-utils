@@ -39,6 +39,15 @@ const REPLACE_CONFIRM_W: f32 = 440.0;
 /// Save-guard dialog width (same compact card as the replace confirm).
 const EDIT_CONFIRM_W: f32 = 440.0;
 
+/// True when any veil covers the chrome. `Float` children render in the
+/// window overlay layer, above every normal stack sibling, so a veiled screen
+/// must flatten hint presses and stage scale or they stay lit above the scrim.
+/// `shell_veil` is the App's shared enter/exit veil, which the Launcher does
+/// not own; `veil` covers this surface's own transition.
+fn chrome_flat(veil: f32, idle_veil: f32, settings_p: f32, shell_veil: f32) -> bool {
+    veil > 0.001 || idle_veil > 0.001 || settings_p > 0.001 || shell_veil > 0.001
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn view<'a>(
     state: &'a State,
@@ -49,13 +58,13 @@ pub fn view<'a>(
     settings_snapshot: &crate::ui::launcher::settings::LauncherSettingsSnapshot,
     immersive_layout: ImmersiveLayout,
     paused: bool,
+    shell_veil: f32,
     #[cfg(debug_assertions)] debug_bounds: bool,
 ) -> Element<'a, LauncherMessage> {
     let veil = transition_top_veil(state, now);
     let idle_veil = state.idle_dim_amount(now);
     let settings_p = state.settings.progress(now);
-    // Any Float under a veil paints above it — flatten stage scale + hint presses.
-    let flat = veil > 0.001 || idle_veil > 0.001 || settings_p > 0.001;
+    let flat = chrome_flat(veil, idle_veil, settings_p, shell_veil);
     // Chrome stays fully lit; one top veil handles the enter (no per-panel dims).
     let program = AmbientProgram::new(state.ambient_time, 0.0, 0.0, 1.0).animate(paused);
     let atmosphere = shader(program).width(Fill).height(Fill);
@@ -1141,5 +1150,22 @@ fn strip_capsule<'a>(
         }
     } else {
         container(art).width(Fill).height(Fill).style(frame).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chrome_flat;
+
+    #[test]
+    fn shell_veil_flattens_hint_presses() {
+        // The Launcher's own veils already flatten; the shared shell enter/exit
+        // veil comes from the App and must flatten too, or Float glyphs (the
+        // pressed Circle hint included) paint above the exit scrim.
+        assert!(!chrome_flat(0.0, 0.0, 0.0, 0.0));
+        assert!(chrome_flat(0.0, 0.0, 0.0, 0.002));
+        assert!(chrome_flat(0.002, 0.0, 0.0, 0.0));
+        assert!(chrome_flat(0.0, 0.002, 0.0, 0.0));
+        assert!(chrome_flat(0.0, 0.0, 0.002, 0.0));
     }
 }
