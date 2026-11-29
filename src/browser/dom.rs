@@ -159,7 +159,10 @@ const DOM_QUERY_BODY: &str = r###"(function(){
               if (qx1 > bx1) bx1 = qx1;
               if (qy1 > by1) by1 = qy1;
             }
-            if (bx1 > bx0 && by1 > by0) br = {x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0};
+            // Zero-area ancestors still clip: a collapsed pane (`height:0`
+            // or `width:0` + overflow:hidden) must intersect to nothing,
+            // not be skipped as if it had no box.
+            if (bx1 >= bx0 && by1 >= by0) br = {x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0};
           }
         } catch (e) {}
         if (br) {
@@ -508,5 +511,15 @@ mod tests {
         assert_eq!(dom_kind("div", "option", ""), FocusKind::Button);
         assert_eq!(dom_kind("a", "", ""), FocusKind::Link);
         assert_eq!(dom_kind("input", "", "text"), FocusKind::Field);
+    }
+
+    #[test]
+    fn clip_walk_keeps_zero_area_ancestors() {
+        let js = dom_query_js(None, 0);
+        // Collapsed panes use `height:0`/`width:0` + overflow:hidden. Their
+        // zero-area client rect must still intersect the child (and drop it),
+        // not be skipped as a missing box.
+        assert!(js.contains("if (bx1 >= bx0 && by1 >= by0) br ="));
+        assert!(!js.contains("if (bx1 > bx0 && by1 > by0) br ="));
     }
 }
