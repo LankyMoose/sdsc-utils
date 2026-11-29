@@ -1281,6 +1281,61 @@ mod tests {
     }
 
     #[test]
+    fn left_jump_skips_an_overlapping_container_for_the_next_row_target() {
+        // PoE trade row: Search (#96) and Clear (#92) are adjacent; the wide
+        // search field (#95) sits to the left, and a row container (#94)
+        // spans the cursor. The container is not a directional step (nearest
+        // edge gap 0), so Left must still pick the field.
+        let items = [
+            Focusable {
+                id: 94,
+                x: 635.0,
+                y: 278.0,
+                w: 1099.0,
+                h: 34.0,
+                kind: FocusKind::Button,
+                url: None,
+            },
+            Focusable {
+                id: 95,
+                x: 635.0,
+                y: 278.0,
+                w: 448.0,
+                h: 34.0,
+                kind: FocusKind::Field,
+                url: None,
+            },
+            Focusable {
+                id: 96,
+                x: 1383.0,
+                y: 278.0,
+                w: 96.0,
+                h: 34.0,
+                kind: FocusKind::Button,
+                url: None,
+            },
+            Focusable {
+                id: 92,
+                x: 1484.0,
+                y: 278.0,
+                w: 128.0,
+                h: 34.0,
+                kind: FocusKind::Button,
+                url: None,
+            },
+        ];
+        let mut c = Cursor::new();
+        c.set_viewport(1734.0, 860.0);
+        c.x = 1431.0;
+        c.y = 295.0;
+        c.attached = Some(96);
+        c.last_dock = Some((1383.0, 278.0, 96.0, 34.0));
+        assert!(c.jump(JumpDir::Left, &items), "left must not strand");
+        assert_eq!(c.fly_to, Some((859.0, 295.0)), "files to the field centre");
+        assert_eq!(c.attached, None);
+    }
+
+    #[test]
     fn jump_travel_is_a_fixed_150ms_regardless_of_distance() {
         let items = [link(2, 500.0, 100.0)];
         let mut c = Cursor::new();

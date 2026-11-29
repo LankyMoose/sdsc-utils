@@ -360,11 +360,19 @@ const DOM_QUERY_BODY: &str = r###"(function(){
       cdx = (cr.x + cr.width / 2) - __sdsc_cx;
       cdy = (cr.y + cr.height / 2) - __sdsc_cy;
       if (cdx * cdx + cdy * cdy <= R2) { cands[ci].push(true); continue; }
+      // Directional keep uses the nearest edge, not the centre: a container
+      // that spans the cursor (edge gap 0) is never a step in any direction,
+      // and must not outrank a genuine target just past the cull radius. This
+      // mirrors the Rust cursor's nearest-point forward test.
+      var nx = Math.max(cr.x, Math.min(__sdsc_cx, cr.x + cr.width));
+      var ny = Math.max(cr.y, Math.min(__sdsc_cy, cr.y + cr.height));
+      var ecx = nx - __sdsc_cx;
+      var ecy = ny - __sdsc_cy;
       dirs = [];
-      if (cdy < 0) dirs.push(['up', -cdy, Math.abs(cdx)]);
-      if (cdy > 0) dirs.push(['down', cdy, Math.abs(cdx)]);
-      if (cdx < 0) dirs.push(['left', -cdx, Math.abs(cdy)]);
-      if (cdx > 0) dirs.push(['right', cdx, Math.abs(cdy)]);
+      if (ecy < 0) dirs.push(['up', -ecy, Math.abs(ecx)]);
+      if (ecy > 0) dirs.push(['down', ecy, Math.abs(ecx)]);
+      if (ecx < 0) dirs.push(['left', -ecx, Math.abs(ecy)]);
+      if (ecx > 0) dirs.push(['right', ecx, Math.abs(ecy)]);
       for (di = 0; di < dirs.length; di++) {
         dd = dirs[di];
         // Prefer a target sharing the cursor's band, matching the cursor's
@@ -511,6 +519,17 @@ mod tests {
         assert_eq!(dom_kind("div", "option", ""), FocusKind::Button);
         assert_eq!(dom_kind("a", "", ""), FocusKind::Link);
         assert_eq!(dom_kind("input", "", "text"), FocusKind::Field);
+    }
+
+    #[test]
+    fn directional_keep_uses_the_nearest_edge_not_the_centre() {
+        // A container that spans the cursor has no forward direction; the
+        // out-of-radius keep must score by edge gap so a real target (the
+        // search field past 500px) still survives for the Rust jump.
+        let js = dom_query_js(Some((1431.0, 295.0)), 0);
+        assert!(js.contains("var ecx = nx - __sdsc_cx"));
+        assert!(js.contains("if (ecx < 0) dirs.push(['left', -ecx, Math.abs(ecy)]);"));
+        assert!(!js.contains("if (cdx < 0) dirs.push(['left', -cdx, Math.abs(cdy)]);"));
     }
 
     #[test]

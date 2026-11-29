@@ -71,6 +71,30 @@ PAGE_ROW = """<!doctype html>
 </body></html>
 """
 
+# Same-row controls plus a full-row [role=button] overlay AFTER them in DOM
+# order. The overlay spans the cursor, so it must never become the "nearest
+# left" out-of-radius keep: Left from Search has to reach the field, and
+# Right from the field has to return.
+PAGE_SPAN = """<!doctype html>
+<html><head><meta charset="utf-8"><title>cursor span qa</title>
+<style>
+  html, body { margin:0; width:100%; height:100%; background:#f4f1ea; }
+  #field { position:absolute; left:635px; top:278px; width:448px; height:34px; }
+  #search, #clear { position:absolute; top:278px; height:34px; z-index:1;
+      font:16px sans-serif; color:#fff; background:#34495e; border:0; }
+  #search { left:1383px; width:96px; }
+  #clear { left:1484px; width:128px; }
+  #span { position:absolute; left:0; top:278px; width:1734px; height:34px;
+      background:transparent; pointer-events:none; }
+</style></head>
+<body>
+<input id="field" value="search text">
+<button id="search">Search</button>
+<button id="clear">Clear</button>
+<div id="span" role="button"></div>
+</body></html>
+"""
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -106,6 +130,8 @@ def main() -> int:
     page.write_text(PAGE, encoding="utf-8")
     row_page = session / "cursor-row.html"
     row_page.write_text(PAGE_ROW, encoding="utf-8")
+    span_page = session / "cursor-span.html"
+    span_page.write_text(PAGE_SPAN, encoding="utf-8")
     actions = [
         {"app": "browser", "action": "navigate", "params": {"url": page.as_uri()}},
         {"app": "browser", "action": "cursor.dock", "params": {"x": 150, "y": 100}},
@@ -117,6 +143,10 @@ def main() -> int:
         {"app": "browser", "action": "cursor.dock", "params": {"x": 100, "y": 30}},
         {"app": "browser", "action": "pad.dir", "params": {"dir": "right"}},
         {"app": "browser", "action": "pad.dir", "params": {"dir": "left"}},
+        {"app": "browser", "action": "navigate", "params": {"url": span_page.as_uri()}},
+        {"app": "browser", "action": "cursor.dock", "params": {"x": 1431, "y": 295}},
+        {"app": "browser", "action": "pad.dir", "params": {"dir": "left"}},
+        {"app": "browser", "action": "pad.dir", "params": {"dir": "right"}},
         {"app": "browser", "action": "wait", "params": {}},
     ]
     with (session / "actions.jsonl").open("w", encoding="utf-8") as out:
@@ -185,10 +215,10 @@ def main() -> int:
         timeouts = [row for row in platform if row.get("event") == "replay.settle_timeout"]
         print(f"sandbox={sandbox}")
         print(f"jumps={len(jumps)} frames={len(frames)} timeouts={len(timeouts)}")
-        if len(jumps) != 6:
-            print(f"error: expected 6 D-pad jumps, got {len(jumps)}", file=sys.stderr)
+        if len(jumps) != 8:
+            print(f"error: expected 8 D-pad jumps, got {len(jumps)}", file=sys.stderr)
             return 1
-        if len(frames) < 12:
+        if len(frames) < 16:
             print(f"error: expected tween frames, got {len(frames)}", file=sys.stderr)
             return 1
         if timeouts:
@@ -200,7 +230,7 @@ def main() -> int:
 
         # The wide top-bar flow: Right must reach the far right link and Left
         # must come back to the same row's left link, not a no-op.
-        right, left = jumps[-2], jumps[-1]
+        right, left = jumps[4], jumps[5]
         if right.get("dir") != "Right" or float(right.get("to_x", 0)) < 1400:
             print(f"error: row Right nudge did not reach the far link: {right}", file=sys.stderr)
             return 1
@@ -212,12 +242,31 @@ def main() -> int:
             )
             return 1
 
+        # Full-row overlay: Left from Search must reach the field at x~859
+        # even though the 1734px row button spans the cursor and is just
+        # outside the 500px centre radius. Right must return to Search.
+        span_left, span_right = jumps[6], jumps[7]
+        if span_left.get("dir") != "Left" or not (700 <= float(span_left.get("to_x", -1)) <= 1000):
+            print(
+                "error: span Left nudge did not reach the search field: "
+                f"{span_left}",
+                file=sys.stderr,
+            )
+            return 1
+        if span_right.get("dir") != "Right" or float(span_right.get("to_x", 0)) < 1400:
+            print(
+                "error: span Right nudge did not return to Search: "
+                f"{span_right}",
+                file=sys.stderr,
+            )
+            return 1
+
         # Every jump must land before the next press starts, or the test is
-        # measuring a mid-flight retarget rather than a clean nudge. Jump 4
-        # (index 4) starts the second page after a dock reset, so it is not a
-        # continuation of the first page's final landing.
+        # measuring a mid-flight retarget rather than a clean nudge. Jumps 4
+        # and 6 start the second and third pages after a dock reset, so they
+        # are not continuations of the prior page's final landing.
         for index in range(1, len(jumps)):
-            if index == 4:
+            if index in (4, 6):
                 continue
             prev = jumps[index - 1]
             cur = jumps[index]

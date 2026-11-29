@@ -1179,8 +1179,10 @@ impl App {
             .last_click
             .map(|(_, t)| now.saturating_duration_since(t).as_millis());
         let last_click_at = panel.last_click.map(|(p, _)| p);
-        // Nearest 8 targets by center distance: the actionable context.
+        // Nearest 16 targets by center distance: the actionable context.
         // Kind included: distinguishes Button/Link/Field/Other at a glance.
+        // Keep this wider than the visible cluster: an off-screen/row-spanning
+        // container just past the 8th slot can be the directional-keep culprit.
         let mut ranked: Vec<(
             u64,
             crate::browser::cursor::FocusKind,
@@ -1198,7 +1200,7 @@ impl App {
             })
             .collect();
         ranked.sort_by(|a, b| a.6.partial_cmp(&b.6).unwrap_or(std::cmp::Ordering::Equal));
-        ranked.truncate(8);
+        ranked.truncate(16);
         crate::platform::app_log::warn(format!(
             "ISSUE-FLAG cursor=({cx:.0},{cy:.0}) dock={dock:?} dock_rect={dock_rect:?} would_click=({:.0},{:.0}) last_click_at={last_click_at:?} last_click_ago_ms={last_click_ago:?} scroll={:?} wells={} url={} near={ranked:?}",
             would_click.0,
