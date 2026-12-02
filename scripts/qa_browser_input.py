@@ -166,6 +166,17 @@ def main() -> int:
             tabs_list = tabs.get("tabs") or []
             if tabs_list:
                 title = str(tabs_list[0].get("title") or "")
+        if not title and sandbox:
+            trace_dir = next(sandbox.glob("trace/session-*"), None)
+            browser_log = trace_dir / "browser.jsonl" if trace_dir else None
+            if browser_log and browser_log.is_file():
+                for line in browser_log.read_text(encoding="utf-8", errors="replace").splitlines():
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if rec.get("event") in ("title.changed", "nav.commit"):
+                        title = str(rec.get("title") or title)
         engine_log = next(sandbox.glob("trace/session-*/engine.jsonl"), None) if sandbox else None
         engine_text = (
             engine_log.read_text(encoding="utf-8", errors="replace")

@@ -1,6 +1,6 @@
 # Browser — current contract
 
-**Status:** current · **Last verified:** 2026-12-03 (viewport-first browser init)
+**Status:** current · **Last verified:** 2026-12-03 (tab persistence removed)
 **When to read:** changing the Browser window, CEF engine, tabs/grid,
 bookmarks, URL editing, page cursor/input, security, the system OSK, or Browser
 packaging/DLC.
@@ -39,7 +39,7 @@ packaging/DLC.
 | `src/browser/dom.rs` | DOM target query JS; stable ids, viewport boxes, visibility, overflow clipping, scroll truth, autofocus id. |
 | `src/browser/cursor.rs` | Controller cursor: analog free point, magnet dock, D-pad flights, row-locked horizontals, R2 turbo. |
 | `src/browser/frame_slot.rs`, `src/ui/launcher/browser_frame.rs` | Per-tab latest RGBA; a custom `iced_wgpu` primitive uploads unseen generations into one stable texture. |
-| `src/browser/tabs.rs`, `src/browser/bookmarks.rs` | Persisted `tabs.json` / `bookmarks.json`; restored tabs load lazily. |
+| `src/browser/tabs.rs`, `src/browser/bookmarks.rs` | Tab constants; persisted `bookmarks.json` (tabs are not restored across restarts). |
 | `src/browser/nav.rs`, `src/browser/keys.rs` | URL funnel; iced → engine key mapping. |
 | `src/ui/browser/grid.rs` | Tabs view geometry, focus/scroll, FLIP/card shell, bookmark strip. |
 | `src/ui/browser/state.rs`, `view.rs` | Panel state, standalone-window rendering, `BrowserMessage`. |
@@ -170,13 +170,11 @@ and tabs card rects interpolate on the same draw-time clock as the FLIP.
   gold when the current URL is bookmarked, muted otherwise. Triangle on a
   focused bookmark removes it. Opening a bookmark creates a new active tab; it
   never replaces the current page.
-- **Persistence:** `tabs.json` stores URL/title + active index; up to 25 saved
-  tabs (`MAX_SAVED_TABS`). `restore_saved_strip` restores every saved tab; the
-  active page uses `TabId::BOOT` (engine preloads its URL), others start
-  detached. Tab open/close/switch rewrites the file. `tabs_restored` gates the
-  boot-time engine events that would otherwise clobber the saved strip.
-  Circle→Home runs `persist_grid_selection`, so the next Browser open focuses
-  the card the user left behind.
+- **No tab persistence across restarts.** URL-level history cannot faithfully
+  reconstruct CEF's native navigation stack (scroll/form/JS/BFCache state and
+  JS history semantics). Until the engine can persist/restore native history,
+  the Browser starts fresh each run with the default page. `MAX_SAVED_TABS` in
+  `src/browser/tabs.rs` remains the runtime open-tab cap.
 - **Reduced motion** snaps between page and grid; the normal path uses
   `GridTicker` display-rate redraws without a global timer.
 
@@ -231,9 +229,9 @@ layout/gesture/mode code.
   engine start and shared by every tab. No telemetry; filter lists come only
   from published HTTPS URLs. Blocked/denied events go to the local trace lane,
   sampled.
-- **Blocked destinations are not restored** from `tabs.json`. Remembered
-  decisions live in `browser_prefs.json`, match the registrable domain, are
-  capped/dropped oldest-first, and corrupt files fall back to defaults.
+- **Blocked destinations are not restorable** (no tab persistence). Remembered
+  block decisions live in `browser_prefs.json`, match the registrable domain,
+  are capped/dropped oldest-first, and corrupt files fall back to defaults.
 - **Do not** add a second popup/window, a background webview, a DNS proxy, or an
   IPC process for filtering. Keep the filter in the existing engine process.
 - Phase 3 (cosmetic filtering, HTTPS list updater, saved-decision management UI,

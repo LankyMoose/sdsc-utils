@@ -172,11 +172,10 @@ def main() -> int:
     else:
         page.write_text("<!doctype html><title>idle</title>", encoding="utf-8")
         title = "idle"
-    tabs = {"tabs": [{"url": page.as_uri(), "title": title}], "active": 0}
-    (data / "tabs.json").write_text(json.dumps(tabs), encoding="utf-8")
     log = data / "app.log"
     env = os.environ.copy()
     env["SDSC_DATA_DIR"] = str(data)
+    env["SDSC_BROWSER_DEFAULT_URL"] = page.as_uri()
     qa_offscreen.apply_env(env)
     env["SDSC_DEBUG_OPEN"] = OPEN[args.scenario]
     env["SDSC_DEBUG_REDRAW"] = "1"

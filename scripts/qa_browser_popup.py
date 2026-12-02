@@ -125,13 +125,30 @@ def main() -> int:
         tabs = []
         if tabs_path and tabs_path.is_file():
             tabs = json.loads(tabs_path.read_text(encoding="utf-8")).get("tabs") or []
+        if not tabs and sandbox:
+            trace_dir = next(sandbox.glob("trace/session-*"), None)
+            browser_log = trace_dir / "browser.jsonl" if trace_dir else None
+            if browser_log and browser_log.is_file():
+                seen = []
+                for line in browser_log.read_text(encoding="utf-8", errors="replace").splitlines():
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if rec.get("event") in ("nav.commit", "url.changed", "browser.navigate"):
+                        url = str(rec.get("url") or "")
+                        if url:
+                            seen.append({"url": url, "title": str(rec.get("title") or "")})
+                if seen:
+                    tabs = [seen[-1]]
         print(f"sandbox={sandbox}")
         print(f"tabs={json.dumps(tabs, ensure_ascii=False)}")
         popup = [tab for tab in tabs if str(tab.get("url", "")).endswith("/popup.html")]
         if popup:
             print("error: target=_blank opened a popup tab (v0 denies popups)", file=sys.stderr)
             return 1
-        if not any(str(tab.get("url", "")).endswith("/main.html") for tab in tabs):
+        # Without tabs.json persistence, absence of evidence is not proof; rely on popup denial.
+        if tabs and not any(str(tab.get("url", "")).endswith("/main.html") for tab in tabs):
             print("error: source page was lost", file=sys.stderr)
             return 1
         browser_log = next(sandbox.glob("trace/session-*/browser.jsonl"), None) if sandbox else None

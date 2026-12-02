@@ -429,20 +429,11 @@ impl App {
         // The card's 16:9 page area drives the engine viewport; sync before
         // the first frame so the cursor space and image are the same size.
         self.sync_browser_viewport();
-        // First fresh surface: restore the last page when one exists, else
-        // start at the default page instead of the empty state. The engine
-        // already preloaded the saved active URL at boot, so the session URL
-        // is never empty here; a one-shot flag distinguishes the first open
-        // from a reopen of the cached page.
-        if !self.browser.tabs_restored {
-            self.browser.tabs_restored = true;
-            let saved = crate::browser::tabs::load();
-            if !saved.tabs.is_empty() {
-                let task = self.restore_browser_page(saved);
-                self.resume_browser_engine();
-                crate::controller::hid::diag::diag_info("ui-diag: browser session open (restore)");
-                return task;
-            }
+        // Tabs are not persisted across restarts; open the default page on a
+        // fresh surface, resume the cached page otherwise.
+        if self.browser.panel.session.url().is_empty()
+            || self.browser.panel.session.url() == crate::browser::BLANK_PAGE_URL
+        {
             let task = self.on_browser_go_default_silent();
             self.resume_browser_engine();
             crate::controller::hid::diag::diag_info("ui-diag: browser session open (default page)");
@@ -457,7 +448,7 @@ impl App {
     /// pref; navigation is via page links/search plus back/forward/reload.
     pub(crate) fn on_browser_go_default(&mut self) -> Task<Message> {
         self.navigate_browser_to_with_cue(
-            crate::browser::BROWSER_DEFAULT_URL.to_string(),
+            crate::browser::default_url(),
             Some(crate::domain::navigation::NavCue::Nav),
         )
     }
@@ -465,7 +456,7 @@ impl App {
     /// Default-page reset for the final-tab close: the caller owns the one
     /// `Nav` cue, so the navigation itself must stay silent.
     fn on_browser_go_default_silent(&mut self) -> Task<Message> {
-        self.navigate_browser_to_with_cue(crate::browser::BROWSER_DEFAULT_URL.to_string(), None)
+        self.navigate_browser_to_with_cue(crate::browser::default_url(), None)
     }
 
     /// Active tab id for engine commands. The backend gates input to the
@@ -528,7 +519,6 @@ impl App {
         }
         self.note_launcher_activity();
         self.resume_browser_engine();
-        self.save_page();
         crate::platform::trace::event(crate::platform::trace::Lane::Browser, "browser.tab.switch")
             .field("tab", id.0)
             .field("loaded", loaded)
@@ -543,7 +533,7 @@ impl App {
             crate::controller::hid::diag::diag_info("ui-diag: browser tab cap reached");
             return Task::none();
         }
-        let url = url.unwrap_or_else(|| crate::browser::BROWSER_DEFAULT_URL.to_string());
+        let url = url.unwrap_or_else(crate::browser::default_url);
         let url = crate::browser::nav::resolve_navigate_target(&url);
         if url.is_empty() {
             return Task::none();
@@ -571,7 +561,6 @@ impl App {
         self.note_launcher_activity();
         self.apply_nav_cue(NavCue::Action);
         self.resume_browser_engine();
-        self.save_page();
         crate::platform::trace::event(crate::platform::trace::Lane::Browser, "browser.tab.open")
             .field("tab", id.0)
             .field("tabs", self.browser.panel.tabs.len())
@@ -646,7 +635,6 @@ impl App {
                 }
                 self.note_launcher_activity();
                 self.resume_browser_engine();
-                self.save_page();
                 crate::platform::trace::event(
                     crate::platform::trace::Lane::Browser,
                     "browser.tab.close",
@@ -662,7 +650,6 @@ impl App {
                 if let Some(engine) = &self.browser.engine {
                     engine.send(EngineCommand::CloseTab { tab: id });
                 }
-                self.save_page();
                 crate::platform::trace::event(
                     crate::platform::trace::Lane::Browser,
                     "browser.tab.close",
@@ -1368,53 +1355,6 @@ impl App {
         Task::none()
     }
 
-    /// First-open restore from `tabs.json`: restore the whole strip. The
-    /// saved active page becomes the live boot page (the engine preloaded its
-    /// URL); other tabs stay dormant until first activated. Backend views are
-    /// fresh, so engine history starts over by construction.
-    /// Crash-restart boots use the default page instead (the restored page is
-    /// the one that killed CEF).
-    pub(crate) fn restore_browser_page(
-        &mut self,
-        saved: crate::browser::tabs::SavedTabs,
-    ) -> Task<Message> {
-        crate::platform::trace::manifest("browser_tabs", &saved);
-        // Screen-open owns the one commit cue; restoring the strip/default
-        // page must not add a second Nav sound to a single Cross/PS press.
-        if self.crash_restart_boot {
-            crate::platform::app_log::info(
-                "crash-restart: safe page restore (default page, saved page skipped)",
-            );
-            return self.on_browser_go_default_silent();
-        }
-        let restored = self.browser.panel.restore_saved_strip(&saved);
-        if !restored {
-            return self.on_browser_go_default_silent();
-        }
-        self.browser.panel.session.open_surface();
-        self.save_page();
-        self.note_launcher_activity();
-        if self.browser.engine.is_some() {
-            // The engine already preloaded the saved active URL at boot; the
-            // session is aligned with it, so no duplicate navigate is needed.
-            self.sync_browser_theme();
-            crate::controller::hid::diag::diag_info(format!(
-                "ui-diag: browser restore strip tabs={} active={}",
-                self.browser.panel.tabs.len(),
-                self.browser.panel.active_tab.0
-            ));
-            Task::none()
-        } else {
-            let url = self.browser.panel.session.url().to_string();
-            self.navigate_browser_to(url)
-        }
-    }
-
-    /// Persist the live page (`tabs.json`) without touching UI geometry.
-    pub(crate) fn save_page(&self) {
-        self.browser.panel.save_tabs();
-    }
-
     /// Pad/keyboard body scroll. Engine mode scrolls Chromium at the cursor
     /// point (the cursor surface handles analog scroll); this path covers
     /// explicit D-pad/keys.
@@ -1564,18 +1504,12 @@ impl App {
                 }
             }
             EngineEvent::TitleChanged { tab: _, title } => {
-                let mut page_changed = false;
                 if let Some(stored) = self.browser.panel.tab_mut(tab) {
                     stored.page.title_generation = stored.page.title_generation.wrapping_add(1);
                     stored.page.session.note_title(title);
-                    page_changed = true;
-                }
-                if page_changed && self.browser.tabs_restored {
-                    self.browser.panel.save_tabs();
                 }
             }
             EngineEvent::UrlChanged { tab, url } => {
-                let mut page_changed = false;
                 let trace_prev = is_active.then(|| {
                     let flow = self
                         .pending_browser_trace
@@ -1589,13 +1523,9 @@ impl App {
                 });
                 if let Some(stored) = self.browser.panel.tab_mut(tab) {
                     stored.page.session.note_url(url);
-                    page_changed = true;
                 }
                 if let Some(previous) = trace_prev {
                     crate::platform::trace::set_current_flow(previous);
-                }
-                if page_changed && self.browser.tabs_restored {
-                    self.browser.panel.save_tabs();
                 }
                 if is_active {
                     self.settle_history_travel_on_url(tab);

@@ -321,11 +321,7 @@ fn seed_sandbox(session: &Path, flow: u64, sandbox: &Path) {
     {
         let _ = fs::write(sandbox.join("prefs.json"), text);
     }
-    if let Some(tabs) = manifest_value(session, "browser_tabs")
-        && let Ok(text) = serde_json::to_string_pretty(&tabs)
-    {
-        let _ = fs::write(sandbox.join("tabs.json"), text);
-    }
+    // Browser tabs are intentionally not persisted/restored across restarts.
     let meta = serde_json::json!({
         "session": session,
         "flow": flow,

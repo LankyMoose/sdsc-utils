@@ -111,6 +111,17 @@ def main() -> int:
             tabs = json.loads(tabs_path.read_text(encoding="utf-8")).get("tabs") or []
             if tabs:
                 url = str(tabs[0].get("url") or "")
+        if not url and sandbox:
+            trace_dir = next(sandbox.glob("trace/session-*"), None)
+            browser_log = trace_dir / "browser.jsonl" if trace_dir else None
+            if browser_log and browser_log.is_file():
+                for line in browser_log.read_text(encoding="utf-8", errors="replace").splitlines():
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if rec.get("event") in ("nav.commit", "url.changed", "browser.navigate"):
+                        url = str(rec.get("url") or url)
         trace_dir = next(sandbox.glob("trace/session-*"), None) if sandbox else None
         events = []
         platform = trace_dir / "platform.jsonl" if trace_dir else None

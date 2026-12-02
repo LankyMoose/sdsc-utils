@@ -439,35 +439,6 @@ impl BrowserPanel {
         true
     }
 
-    /// Snapshot the persisted page for `tabs.json`: URL, title, active
-    /// position. Blank/empty URLs never persist (placeholders, not visits —
-    /// same rule as the history stacks).
-    pub fn snapshot_tabs(&self) -> crate::browser::tabs::SavedTabs {
-        let mut tabs = Vec::with_capacity(self.tabs.len());
-        let mut active = 0;
-        for tab in &self.tabs {
-            let url = tab.page.session.url();
-            if url.is_empty() || url == crate::browser::BLANK_PAGE_URL {
-                continue;
-            }
-            if tab.id == self.active_tab {
-                active = tabs.len();
-            }
-            tabs.push(crate::browser::tabs::SavedTab {
-                url: url.to_string(),
-                title: tab.page.session.title().unwrap_or_default().to_string(),
-            });
-        }
-        tabs.truncate(crate::browser::tabs::MAX_SAVED_TABS);
-        active = active.min(tabs.len().saturating_sub(1));
-        crate::browser::tabs::SavedTabs { tabs, active }
-    }
-
-    /// Overwrite `tabs.json` with the current page.
-    pub fn save_tabs(&self) {
-        crate::browser::tabs::save(&self.snapshot_tabs());
-    }
-
     /// Decide what closing `id` would do without mutating anything. The close
     /// action is a silent state transition; this is the outcome it reports.
     pub fn tab_close_outcome(&self, id: crate::browser::engine::TabId) -> TabCloseOutcome {
@@ -526,67 +497,6 @@ impl BrowserPanel {
                 self.grid.visual.insert(0, id);
             }
         }
-    }
-
-    /// Restore every persisted tab. The saved active page is the boot view
-    /// (the engine preloaded its URL); the others start detached and open on
-    /// first activation. Returns false when the saved strip has no usable tab.
-    pub fn restore_saved_strip(&mut self, saved: &crate::browser::tabs::SavedTabs) -> bool {
-        let tabs: Vec<&crate::browser::tabs::SavedTab> = saved
-            .tabs
-            .iter()
-            .filter(|tab| !tab.url.is_empty() && tab.url != crate::browser::BLANK_PAGE_URL)
-            .take(crate::browser::tabs::MAX_SAVED_TABS)
-            .collect();
-        self.tabs.clear();
-        self.active_tab = crate::browser::engine::TabId::BOOT;
-        self.next_tab_id = 2;
-        self.nav_block = None;
-        self.nav_blocks.clear();
-        if tabs.is_empty() {
-            self.tabs.push(BrowserTab {
-                id: crate::browser::engine::TabId::BOOT,
-                page: BrowserTabPage::new(self.viewport.0, self.viewport.1),
-                engine_attached: true,
-            });
-            return false;
-        }
-        let active = saved
-            .tabs
-            .get(saved.active)
-            .and_then(|saved_active| tabs.iter().position(|tab| tab.url == saved_active.url))
-            .unwrap_or(0)
-            .min(tabs.len() - 1);
-        for (index, tab) in tabs.iter().enumerate() {
-            let title = (!tab.title.is_empty()).then(|| tab.title.clone());
-            if index == active {
-                let mut page = BrowserTabPage::new(self.viewport.0, self.viewport.1);
-                page.session.begin_load(tab.url.clone());
-                if title.is_some() {
-                    page.session.note_title(title);
-                }
-                self.tabs.push(BrowserTab {
-                    id: crate::browser::engine::TabId::BOOT,
-                    page,
-                    engine_attached: true,
-                });
-            } else {
-                let id = crate::browser::engine::TabId(self.next_tab_id);
-                self.next_tab_id += 1;
-                let mut page = BrowserTabPage::new(self.viewport.0, self.viewport.1);
-                page.session.note_url(tab.url.clone());
-                if title.is_some() {
-                    page.session.note_title(title);
-                }
-                self.tabs.push(BrowserTab {
-                    id,
-                    page,
-                    engine_attached: false,
-                });
-            }
-        }
-        self.sync_live_cursor();
-        true
     }
 
     /// Create a fresh foreground tab. Returns the new id and the load
@@ -1050,23 +960,6 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_persists_the_live_page_only() {
-        let mut panel = BrowserPanel::default();
-        panel.session.begin_load("https://a.test/".to_string());
-        panel.session.note_title(Some("A".to_string()));
-        let snap = panel.snapshot_tabs();
-        assert_eq!(snap.tabs.len(), 1);
-        assert_eq!(snap.tabs[0].url, "https://a.test/");
-        assert_eq!(snap.tabs[0].title, "A");
-        assert_eq!(snap.active, 0);
-        // Blank/empty pages never persist.
-        panel
-            .session
-            .note_url(crate::browser::BLANK_PAGE_URL.to_string());
-        assert!(panel.snapshot_tabs().tabs.is_empty());
-    }
-
-    #[test]
     fn tab_switch_keeps_page_state_and_engine_attachment() {
         let mut panel = BrowserPanel::default();
         assert_eq!(panel.active_tab, crate::browser::engine::TabId::BOOT);
@@ -1093,50 +986,6 @@ mod tests {
         assert!(panel.tab_loaded(second));
         assert!(panel.remove_tab(second));
         assert!(!panel.remove_tab(crate::browser::engine::TabId::BOOT));
-    }
-
-    #[test]
-    fn restored_strip_keeps_active_attached_and_others_detached() {
-        let saved = crate::browser::tabs::SavedTabs {
-            tabs: vec![
-                crate::browser::tabs::SavedTab {
-                    url: "https://a.test/".into(),
-                    title: "A".into(),
-                },
-                crate::browser::tabs::SavedTab {
-                    url: "https://b.test/".into(),
-                    title: "B".into(),
-                },
-                crate::browser::tabs::SavedTab {
-                    url: "https://c.test/".into(),
-                    title: "C".into(),
-                },
-            ],
-            active: 1,
-        };
-        let mut panel = BrowserPanel::default();
-        assert!(panel.restore_saved_strip(&saved));
-        assert_eq!(panel.active_tab, crate::browser::engine::TabId::BOOT);
-        assert_eq!(panel.session.url(), "https://b.test/");
-        assert_eq!(panel.session.title(), Some("B"));
-        assert_eq!(panel.tabs.len(), 3);
-        assert!(panel.active().engine_attached);
-        assert!(
-            panel
-                .tabs
-                .iter()
-                .filter(|tab| tab.id != crate::browser::engine::TabId::BOOT)
-                .all(|tab| !tab.engine_attached)
-        );
-        let urls: Vec<&str> = panel
-            .tabs
-            .iter()
-            .map(|tab| tab.page.session.url())
-            .collect();
-        assert_eq!(
-            urls,
-            vec!["https://a.test/", "https://b.test/", "https://c.test/"]
-        );
     }
 
     #[test]
@@ -1180,30 +1029,17 @@ mod tests {
 
     #[test]
     fn closing_a_dormant_tab_does_not_detach_its_neighbor() {
-        let saved = crate::browser::tabs::SavedTabs {
-            tabs: vec![
-                crate::browser::tabs::SavedTab {
-                    url: "https://a.test/".into(),
-                    title: "A".into(),
-                },
-                crate::browser::tabs::SavedTab {
-                    url: "https://b.test/".into(),
-                    title: "B".into(),
-                },
-            ],
-            active: 0,
-        };
         let mut panel = BrowserPanel::default();
-        assert!(panel.restore_saved_strip(&saved));
-        let second = panel.tabs[1].id;
+        panel.session.begin_load("https://a.test/".into());
+        let (second, _) = panel.create_tab("https://b.test/".into());
         assert!(!panel.tab_loaded(second));
 
         // First activation opens the engine view and marks it attached.
         assert!(panel.activate_tab(second));
         panel.tab_mut(second).unwrap().engine_attached = true;
 
-        // Switch back, then close the tab that was dormant. The neighbor's
-        // attachment must survive the switch; it must not be reopened.
+        // Switch back, then close the tab. The neighbor's attachment must
+        // survive the switch; it must not be reopened.
         assert!(panel.activate_tab(crate::browser::engine::TabId::BOOT));
         assert!(panel.tab_loaded(crate::browser::engine::TabId::BOOT));
         assert!(panel.remove_tab(second));

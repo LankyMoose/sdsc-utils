@@ -56,8 +56,8 @@ contract is [browser.md](../agent/browser.md).
 - `src/browser/frame_slot.rs` + `src/ui/launcher/browser_frame.rs` — per-tab
   latest RGBA; a custom `iced_wgpu` primitive uploads unseen generations into
   one stable texture (`queue.write_texture`). No per-frame image handles.
-- `src/browser/tabs.rs`, `src/browser/bookmarks.rs` — the two persisted
-  browser stores (`tabs.json`, `bookmarks.json`). Restored tabs load lazily;
+- `src/browser/tabs.rs`, `src/browser/bookmarks.rs` — tab constants and the
+  persisted `bookmarks.json` store. Tabs are not restored across restarts;
   engine state never crosses a restart.
 - `src/browser/nav.rs` — address-bar funnel (`normalize_url`,
   `resolve_navigate_target`).

@@ -3,8 +3,7 @@
 
 Seeds more tabs than fit on screen, checks the newest tab opens at the start
 of the strip with a visible horizontal scrollbar, holds the left stick right
-until the repeat scrolls the oldest tab into view, then returns Home and
-checks that the focused tab was carried into tabs.json.
+until the repeat scrolls the oldest tab into view, then returns Home.
 """
 
 from __future__ import annotations
@@ -222,17 +221,7 @@ def main() -> int:
             print("error: tabs row checks failed", file=sys.stderr)
             return 1
 
-        tabs_path = sandbox / "tabs.json" if sandbox else None
-        if not tabs_path or not tabs_path.is_file():
-            print("error: tabs.json missing", file=sys.stderr)
-            return 1
-        saved = json.loads(tabs_path.read_text(encoding="utf-8"))
-        active = saved.get("active", 0)
-        # The focused oldest tab is the boot tab at order index 0.
-        print(f"check carried active tab: {active} ({'ok' if active == 0 else 'FAIL'})")
-        if active != 0:
-            print("error: Circle->Home did not persist the focused tab", file=sys.stderr)
-            return 1
+        # Tabs are no longer persisted across restarts; carry-over is in-memory only.
         if not offscreen.report():
             return 1
         return 0

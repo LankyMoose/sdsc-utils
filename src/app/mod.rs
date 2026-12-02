@@ -842,9 +842,6 @@ pub struct App {
     home_apps: home::HomeApps,
     /// Monitor covered by the Launcher window (stage size for the view).
     launcher_monitor_cover: Option<MonitorCover>,
-    /// This process was relaunched by the crash handler: restore tabs in
-    /// safe mode (default live tab, saved tabs stored).
-    crash_restart_boot: bool,
     /// Last user activity on Launcher (mouse / keyboard / pad) for idle/sleep.
     launcher_last_activity: Instant,
     /// Last shell-screen (Home/Browser/Launcher) mouse activity; one clock for
@@ -1173,17 +1170,14 @@ impl App {
             initial_page_w.round().max(1.0) as u32,
             initial_page_h.round().max(1.0) as u32,
         );
-        // A crash-restart successor must not re-open the page that killed
-        // CEF can crash on a hostile page too. Boot the default page; saved tabs stay
-        // stored for a manual switch.
-        let crash_restart_boot = crate::platform::crash_restart::has_pending_notice()
+        // Tabs are not persisted across restarts (URL-level history cannot
+        // faithfully restore CEF's native stack). Always boot the default page.
+        // Consume crash-restart flags (side effects). Tabs are not persisted,
+        // so boot always starts at the default page regardless.
+        let _crash_restart_boot = crate::platform::crash_restart::has_pending_notice()
             || crate::platform::crash_restart::recent_crash()
             || crate::platform::crash_restart::take_panic_flag();
-        let boot_url = if crash_restart_boot {
-            crate::browser::BROWSER_DEFAULT_URL.to_string()
-        } else {
-            crate::browser::tabs::boot_url()
-        };
+        let boot_url = crate::browser::default_url();
         #[cfg(feature = "cef-engine")]
         let browser_engine = {
             crate::browser::engine_install::cleanup_pending_uninstall();
@@ -1304,7 +1298,6 @@ impl App {
             install_policy: installs::AppInstallPolicy::new(install_limit),
             home_apps: home::HomeApps::new(),
             launcher_monitor_cover: None,
-            crash_restart_boot,
             launcher_last_activity: Instant::now(),
             shell_cursor_last_active: Instant::now(),
             launcher_home_pause: None,
@@ -3144,9 +3137,7 @@ impl App {
         }
         let _ = crate::ui::launcher::icon_cache::bump_art_warm_generation();
         self.art.shutdown();
-        // Persist the tab strip (backstop — mutations already save on the
-        // way; this covers a crash-free quit with no prior change).
-        self.browser.panel.save_tabs();
+        // Browser tabs are intentionally not persisted across restarts.
         // Idempotent with `InputEdgeBindGuard::drop` (subscription
         // teardown also clears).
         self.input_hub.clear();

@@ -186,10 +186,6 @@ pub struct BrowserAppState {
     pub grid_nav: crate::domain::navigation::NavDispatcher,
     /// Frame pull + release grace for held tabs-view sticks.
     pub grid_nav_clock: GridNavClock,
-    /// First fresh Browser surface attempted the persisted-strip restore.
-    /// The engine preloads the saved active URL at boot, so "session URL is
-    /// empty" is not a usable freshness test on later opens.
-    pub tabs_restored: bool,
     /// Home tile open should land on the tabs view, not the current page.
     pub start_in_grid: bool,
     /// Direction pressed during the tabs-view entrance FLIP; applied once the
@@ -229,7 +225,6 @@ impl BrowserAppState {
             nav: crate::domain::navigation::NavDispatcher::new(),
             grid_nav: crate::domain::navigation::NavDispatcher::new(),
             grid_nav_clock: GridNavClock::default(),
-            tabs_restored: false,
             start_in_grid: false,
             pending_grid_move: None,
             grid_scroll_pending: None,
@@ -2468,12 +2463,10 @@ impl super::App {
             return Task::none();
         }
         let focus = self.browser.panel.grid.focus;
-        let task = match focus {
+        match focus {
             GridFocus::Tab(id) => self.activate_browser_tab(id),
             _ => Task::none(),
-        };
-        self.save_page();
-        task
+        }
     }
 
     /// Stage size the Browser card is laid out in. The cover is set before the
@@ -3922,11 +3915,10 @@ impl super::App {
             .map(|c| (c.width, c.height))
             .unwrap_or((1920.0, 1080.0));
         let (page_w, page_h) = crate::ui::browser::view::fullscreen_layout(w, h);
-        if let Some(engine) =
-            crate::browser::cef_backend::spawn_engine(&crate::browser::tabs::boot_url(), {
-                (page_w.max(1.0) as u32, page_h.max(1.0) as u32)
-            })
-        {
+        if let Some(engine) = crate::browser::cef_backend::spawn_engine(
+            &crate::browser::default_url(),
+            (page_w.max(1.0) as u32, page_h.max(1.0) as u32),
+        ) {
             self.browser.engine = Some(engine);
             self.browser.engine_available = true;
             self.browser.engine_status = EngineStatus::Ready(path);

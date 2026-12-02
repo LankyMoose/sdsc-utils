@@ -170,6 +170,17 @@ def run(exe: Path, root: Path, page: Path, keep: bool) -> tuple[bool, str]:
             tabs = json.loads(tabs_path.read_text(encoding="utf-8")).get("tabs") or []
             if tabs:
                 title = str(tabs[0].get("title") or "")
+        if not title and sandbox:
+            trace_dir = next(sandbox.glob("trace/session-*"), None)
+            browser_log = trace_dir / "browser.jsonl" if trace_dir else None
+            if browser_log and browser_log.is_file():
+                for line in browser_log.read_text(encoding="utf-8", errors="replace").splitlines():
+                    try:
+                        rec = json.loads(line)
+                    except Exception:
+                        continue
+                    if rec.get("event") in ("title.changed", "nav.commit"):
+                        title = str(rec.get("title") or title)
         trace_dir = next(sandbox.glob("trace/session-*"), None) if sandbox else None
         platform = read_jsonl(trace_dir / "platform.jsonl") if trace_dir else []
         opens = [row for row in platform if row.get("event") == "osk.open"]

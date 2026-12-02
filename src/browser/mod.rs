@@ -48,6 +48,15 @@ pub const MAX_SELECTOR_ENTRIES: usize = 8;
 /// about:blank document), so back/forward and the selector start clean.
 pub const BROWSER_DEFAULT_URL: &str = "https://www.google.com";
 
+/// Resolve the default page, allowing QA/debug overrides.
+pub fn default_url() -> String {
+    std::env::var("SDSC_BROWSER_DEFAULT_URL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| BROWSER_DEFAULT_URL.to_string())
+}
+
 /// The empty document: never a history entry (autocomplete or session).
 /// The engine used to boot on it before the initial URL was configured;
 /// JS can still navigate to it — it is a placeholder, not a visit.
