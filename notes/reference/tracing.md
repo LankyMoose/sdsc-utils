@@ -1,20 +1,22 @@
 # Session tracing
 
-**Status:** living reference · **Last verified:** 2026-11-30 (`ea74ac7`)
+**Status:** living reference · **Last verified:** 2026-12-03 (`888f226`)
 **When to read:** adding trace instrumentation, reading `SDSC_TRACE` sessions,
 using `--trace-*`/replay, or debugging pad/action delivery.
 **Contract:** [testing.md](../agent/testing.md). This note is the detailed tool
 reference.
 
-`app.log` is the human-facing warning/error stream. Session tracing is the
-structured record used to explain and replay user-visible behavior.
+`app.log` is the human-readable chronological stream (INFO/WARN/ERROR).
+Session tracing is the structured record used to explain and replay
+user-visible behavior. They are different files in different places on
+macOS/Linux; see [logs.md](logs.md) for path resolution and the symptom index.
 
 ## Layout
 
 One directory per process run:
 
 ```text
-%APPDATA%\sdsc-utils\trace\session-<session-id>\
+<data>/trace/session-<session-id>/
   manifest.json       # version, commit, profile, OS, env
   manifest.jsonl      # prefs/games/known-population + replay lifecycle
   actions.jsonl       # semantic user actions and their outcomes
@@ -30,6 +32,12 @@ One directory per process run:
   platform.jsonl
 ```
 
+`<data>` is `%APPDATA%\sdsc-utils` on Windows, `$XDG_CONFIG_HOME/sdsc-utils`
+(or `~/.config/sdsc-utils`) on Linux, and
+`~/Library/Application Support/sdsc-utils` on macOS. `SDSC_DATA_DIR` overrides
+it for QA/replay. Lane files are created lazily: a missing lane means it had no
+events in that run.
+
 Every record is one JSON object per line. Files rotate at 8 MB to
 `<lane>.1.jsonl`, `<lane>.2.jsonl`, ....
 
@@ -42,6 +50,8 @@ Every record is one JSON object per line. Files rotate at 8 MB to
 | `full` | Actions plus every lane's detail events. |
 
 Debug builds default to `full`; release defaults to `actions`.
+`SDSC_TRACE=full` in release raises the level but cannot restore
+`cfg(debug_assertions)`-only events such as `cursor.jump`/`cursor.frame`.
 
 ## Records
 
@@ -94,6 +104,22 @@ A flow that never settles is closed as `unfinished` when its guard drops.
 
 ## CLI
 
+Prefer the portable Python reader for agent work; it needs no app build and no
+`rg`/`grep`/`jq`:
+
+```bash
+python scripts/logs.py list
+python scripts/logs.py summary
+python scripts/logs.py timeline
+python scripts/logs.py flow 42
+python scripts/logs.py find "example.com" --source trace
+python scripts/logs.py tail trace --lane browser --lines 40
+```
+
+The native commands remain available when the binary is built
+(`.\target\debug\sdsc-utils.exe` on Windows, `./target/debug/sdsc-utils`
+elsewhere; bare `sdsc-utils` is not on `PATH` in a checkout):
+
 ```bash
 sdsc-utils --trace-list
 sdsc-utils --trace-last
@@ -107,6 +133,9 @@ sdsc-utils --trace-path
 sdsc-utils --trace-session <id> ...
 ```
 
+`--trace-last` and `--trace-find` read `actions.jsonl` only. Use
+`--trace-follow <flow>` or `logs.py flow <flow>` for all lanes. `--trace-path`
+prints the latest trace session directory, not `app.log`.
 `--trace-repro` prints the replay plan for a flow and validates the recorded
 `requires` against the recorded `pre`.
 
@@ -117,8 +146,10 @@ sdsc-utils --trace-replay <session-id-or-dir> --flow 42
 ```
 
 A replay process uses a per-process singleton guard, so it can run alongside a
-live tray instance: its data dir is the isolated replay sandbox and its windows
-are forced offscreen. It never terminates the live app.
+live tray instance: its data dir is the isolated replay sandbox
+`<temp>/sdsc-replay/<session>-<flow>-<epoch>/`, its trace and `app.log` are
+there, and its windows are forced offscreen. It never terminates the live app.
+`python scripts/logs.py list --include-temp` finds those sandboxes.
 
 The replay driver supports browser `navigate`, `history.back`,
 `history.forward`, `history.open`, `history.pick`, and `history.cancel`, plus
@@ -134,7 +165,8 @@ synthetic input steps for automation:
   coordinates.
 - `ime.preedit` / `ime.commit` — `{"text": "é"}` drive the page IME path.
 - `cursor.dock` — `{"x": 100, "y": 70}` attaches the virtual cursor to the
-  page focusable under a point (QA setup for the Cross-opens-OSK path).
+  page focusable under a point (QA setup for the Cross-opens-OSK path). The
+  live cursor also emits `cursor.dock` trace events on attach/detach.
 - `pad.tap` — `{"button": "cross"}` injects one source-side pad tap through
   the live owner (OSK first, then Browser/Launcher manual form). `create` /
   `share` is unbound on the Browser page (it must not open the tab grid).
@@ -271,8 +303,9 @@ Rules:
 - Snapshots are bounded and semantic (no DOM, frames, or raw HID reports).
 - New user-facing `Message` variants must be classified in
   `Message::trace_action`; the exhaustive match is intentional.
-- Do not add new `diag_info` calls. Migrate high-value diagnostics to a lane;
-  `app.log` stays warnings/errors/panics.
+- Do not add new high-volume `diag_info` calls. Migrate high-value diagnostics
+  to a lane; `app.log` keeps low-volume INFO summaries plus warnings/errors and
+  panics. See [logs.md](logs.md) for the current build matrix.
 - Prefer stable identities in `repro` (`app id`, URL, title) over row/tab
   indices.
 
@@ -284,6 +317,9 @@ Rules:
   passing `ui_engine_agree`.
 - Home/Launcher/app actions are top-level `app.input` records until their
   surface-specific semantic actions are instrumented.
+- Browser cursor dock/undock is in `app.log` (`cursor dock ...`) and
+  `browser.jsonl` (`cursor.dock` with from/to ids, position, stick). It has no
+  semantic flow yet; `cursor.jump`/`cursor.frame` remain replay-only.
 - Replay currently covers browser navigation/history. Add adapters per app;
   do not grow the trace core per app.
 
@@ -355,8 +391,9 @@ python scripts/qa_idle_redraw.py --scenario launcher --assert
 python scripts/qa_browser_cursor.py
 
 # Action timeline / replay tracing
-sdsc-utils --trace-last
-sdsc-utils --trace-failures
+python scripts/logs.py timeline
+python scripts/logs.py timeline --failures
+python scripts/logs.py flow <flow-id>
 ```
 
 The QA script seeds its own `SDSC_DATA_DIR`, disables the boot update check and

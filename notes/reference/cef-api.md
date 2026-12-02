@@ -1,7 +1,7 @@
 # CEF API map
 
 **Status:** living reference · **Checked against:** `cef = 156.7.0` / CEF
-`156.0.31` (Chromium 156) · **Last verified:** 2026-11-30 (`ea74ac7`)
+`156.0.31` (Chromium 156) · **Last verified:** 2026-12-03 (`888f226`)
 **When to read:** looking up a CEF capability, adding browser functionality, or
 checking thread/ownership rules.
 **Contract:** [browser.md](../agent/browser.md). Update this note whenever the
@@ -28,18 +28,17 @@ are the source of truth; the Rust wrapper is generated from them.
 | CEF file list (156.0) | <https://cef-builds.spotifycdn.com/docs/156.0/files.html> |
 | CEF source + tests | <https://github.com/chromiumembedded/cef> (see `tests/cefclient`) |
 
-Useful commands:
+Useful commands (stdlib-only replacements for `rg`/`find`):
 
 ```bash
 # Locate the exact headers used by the current build.
-find target/debug/build -path '*cef_windows_x86_64/include/cef_browser.h'
+python scripts/search.py "CEF_BROWSER_H_" target/debug/build --glob "cef_browser.h" --ignore-case
 
 # Find a wrapper method/trait in the generated Rust bindings.
-rg 'fn navigation_entries|struct NavigationEntryVisitor' \
-  "$HOME/.cargo/registry/src" -g 'x86_64_pc_windows_msvc.rs'
+python scripts/search.py "fn navigation_entries|struct NavigationEntryVisitor" "~/.cargo/registry/src" --glob "x86_64_pc_windows_msvc.rs" --regex
 
 # List the handlers this backend actually implements.
-rg 'wrap_.*handler' src/browser/cef_backend.rs
+python scripts/search.py "wrap_.*handler" src/browser/cef_backend.rs --regex
 ```
 
 The packaged engine DLC contains runtime files only. Headers come from the

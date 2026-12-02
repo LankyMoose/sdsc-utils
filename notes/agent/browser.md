@@ -1,6 +1,6 @@
 # Browser — current contract
 
-**Status:** current · **Last verified:** 2026-12-02 (`8b8ee34`)
+**Status:** current · **Last verified:** 2026-12-03 (`888f226`)
 **When to read:** changing the Browser window, CEF engine, tabs/grid,
 bookmarks, URL editing, page cursor/input, security, the system OSK, or Browser
 packaging/DLC.
@@ -277,6 +277,24 @@ layout/gesture/mode code.
 - The warm shell can briefly composite a settled frame before the entrance;
   RV-2 in the same work note.
 - Store API optional-package install still needs assigned Store IDs.
+
+## Diagnostics
+
+Start with [logs.md](../reference/logs.md); resolve paths with
+`python scripts/logs.py paths`.
+
+- **Live cursor docking** is in `app.log` as `cursor dock <before> -> <after>`
+  (target id/kind/rect, stick, scroll, position). Page autofocus also emits
+  `ui-diag: browser autofocus dock <id>` (debug).
+- **Click-missed reports:** R3 writes an `ISSUE-FLAG` bundle (cursor, dock,
+  nearest targets, last click). F10/Diagnostics saves
+  `shot saved ... dock=... blend=... rect=...` under `<data>/shots/` in debug.
+- **Trace:** `browser.jsonl` has browser events plus live `cursor.dock`
+  (from/to ids, position, stick); `engine.jsonl` has CEF
+  address/load/history/cursor-shape. `cursor.jump`/`cursor.frame` are
+  debug/replay-only.
+- Search the live tokens with `python scripts/logs.py find "cursor dock"` or
+  `python scripts/logs.py find --source trace --event "cursor.dock"`.
 
 ## Verification
 

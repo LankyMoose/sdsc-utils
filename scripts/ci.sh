@@ -21,6 +21,12 @@ fi
 echo "==> python scripts/check_docs.py"
 python scripts/check_docs.py
 
+echo "==> python scripts/test_logs.py"
+python scripts/test_logs.py
+
+echo "==> python scripts/test_search.py"
+python scripts/test_search.py
+
 echo "==> cargo fmt --all -- --check"
 cargo fmt --all -- --check
 

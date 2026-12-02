@@ -1,6 +1,6 @@
 # Shell, Home, and Launcher — current contract
 
-**Status:** current · **Last verified:** 2026-11-30 (`ea74ac7`)
+**Status:** current · **Last verified:** 2026-12-03 (`888f226`)
 **When to read:** changing the shared fullscreen window, PS/Circle screen
 behavior, Home, Launcher, focus recovery, the shell cursor, the backdrop, toast
 hosting, or screen transitions.
@@ -157,6 +157,20 @@ The toast is part of the shell surface contract, not a separate window stack.
   before the reveal arm must not satisfy the gate. The gate/draw-epoch/hidden
   state landed in `88768a5`; the remaining compositor/pixel proof is in
   [browser-frame-shell-reveal.md](../work/browser-frame-shell-reveal.md).
+
+## Diagnostics
+
+Start with [logs.md](../reference/logs.md); resolve paths with
+`python scripts/logs.py paths`.
+
+- Shell/Home/Launcher transitions: `app.log` tokens `ui-diag: shell`,
+  `ui-diag: PS`, `ui-diag: home open|close`, `shell first present`,
+  `shell switch`, `shell reveal armed`, `ui-diag: launcher`.
+- `platform.jsonl` carries `screen.home`/`screen.resume` and replay lifecycle.
+- Toast hosting tokens are in
+  [toast-troubleshooting.md](../reference/toast-troubleshooting.md).
+- F9 layout boxes and F10 Browser target/frame dumps are debug-only; F10 shots
+  land in `<data>/shots/` with a matching `shot saved` line.
 
 ## Verification
 

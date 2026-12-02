@@ -32,6 +32,46 @@ LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 DATE_RE = re.compile(r"\*\*Last verified:\*\*\s*(\d{4}-\d{2}-\d{2})")
 WINDOW_WORDS_RE = re.compile(r"\b(\d[\d,]*)\s+words?\b")
+CODE_FENCE_RE = re.compile(r"```([^\n]*)\n(.*?)```", re.S)
+
+# Agent-facing commands must not depend on tools that are not repo prerequisites.
+# Python is required by QA/CI; rg, jq, sed, and the usual Unix text tools are not.
+NON_PORTABLE_TAGS = {
+    "",
+    "bash",
+    "sh",
+    "shell",
+    "console",
+    "cmd",
+    "powershell",
+    "pwsh",
+}
+NON_PORTABLE_COMMANDS = {
+    "rg",
+    "ripgrep",
+    "grep",
+    "egrep",
+    "fgrep",
+    "ag",
+    "ack",
+    "sed",
+    "awk",
+    "jq",
+    "xargs",
+    "find",
+    "ls",
+    "head",
+    "tail",
+    "sort",
+    "uniq",
+    "cut",
+    "wc",
+    "python3",
+}
+NON_PORTABLE_PIPE_RE = re.compile(
+    r"(?<!\|)\|(?!\|)\s*(" + "|".join(sorted(NON_PORTABLE_COMMANDS)) + r")\b"
+)
+COMMAND_START_RE = re.compile(r"^(?:\$|PS>|>)?\s*(" + "|".join(sorted(NON_PORTABLE_COMMANDS)) + r")\b")
 
 ROOT_FILES = {
     "AGENTS.md",
@@ -167,6 +207,40 @@ def check_removed(path: Path, text: str, errors: list[str]) -> None:
             )
 
 
+def check_portability(path: Path, text: str, errors: list[str]) -> None:
+    """Reject runnable examples that assume rg/grep/sed/jq or shell-specific tools."""
+    for fence in CODE_FENCE_RE.finditer(text):
+        tag = fence.group(1).strip().lower().split(" ", 1)[0]
+        if tag not in NON_PORTABLE_TAGS:
+            continue
+        block = fence.group(2)
+        block_start = line_of(text, fence.start(2))
+        for offset, line in enumerate(block.splitlines()):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            match = COMMAND_START_RE.match(stripped)
+            if match:
+                tool = match.group(1)
+                errors.append(
+                    f"{rel(path)}:{block_start + offset}: non-portable `{tool}` "
+                    "in an agent command; use python scripts/logs.py or scripts/search.py"
+                )
+                continue
+            pipe = NON_PORTABLE_PIPE_RE.search(stripped)
+            if pipe:
+                errors.append(
+                    f"{rel(path)}:{block_start + offset}: non-portable pipe to `{pipe.group(1)}`; "
+                    "put filtering in a checked-in Python script"
+                )
+                continue
+            if "$(" in stripped or "`" in stripped:
+                errors.append(
+                    f"{rel(path)}:{block_start + offset}: shell command substitution in an "
+                    "agent command; use a checked-in Python script"
+                )
+
+
 def check_index(errors: list[str]) -> None:
     if not README.exists():
         errors.append("notes/README.md is missing")
@@ -203,6 +277,7 @@ def main() -> int:
         check_paths(path, text, errors)
         check_metadata(path, text, errors, warnings)
         check_removed(path, text, errors)
+        check_portability(path, text, errors)
 
     check_index(errors)
 

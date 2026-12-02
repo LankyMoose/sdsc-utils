@@ -1,6 +1,6 @@
 # Controller I/O — current contract
 
-**Status:** current · **Last verified:** 2026-11-30 (`ea74ac7`)
+**Status:** current · **Last verified:** 2026-12-03 (`888f226`)
 **When to read:** changing HID polling/sampling, battery or lightbar behavior,
 USB/Bluetooth link state, pad input transport, controller navigation sources,
 or the developer emulator.
@@ -166,10 +166,11 @@ feature or CLI flag.
 ## Verification
 
 ```bash
+python scripts/logs.py timeline
+python scripts/logs.py tail hid --lines 80
+python scripts/logs.py find "worker stall"
 sdsc-utils --list-controllers
 sdsc-utils --bt-control <serial> on|off [--over usb|bt]
-sdsc-utils --trace-last
-sdsc-utils --trace-follow <flow-id>
 ```
 
 Manual matrix:
@@ -186,11 +187,13 @@ Manual matrix:
 - Low-battery pulse: no automated RGB assertion; verify visually on a
   discharging pad and check `lightbar write failed` in `app.log`.
 
-Log tokens: `hid-diag: links`, `link proof`, `link absent`, `link upgrade`,
-`live silence`, `sample short`, `rumble`, `power-off drop`,
-`hidapi_refresh deferred`, `HITCH_MARK`. Lightbar: `transport=control` /
-`transport=interrupt`, `bytes=547 expected=78`, `lightbar write failed`,
-`HITCH_MARK kind=lightbar`.
+Log sources: `app.log` (all builds), `hid-trace.log` (debug only),
+`input.jsonl`/`device.jsonl` (trace lanes). Path rules and the symptom index are
+in [logs.md](../reference/logs.md). Tokens: `hid-diag: links`, `link proof`,
+`link absent`, `link upgrade`, `live silence`, `sample short`, `rumble`,
+`power-off drop`, `hidapi_refresh deferred`, `HITCH_MARK`. Lightbar:
+`transport=control` / `transport=interrupt`, `bytes=547 expected=78`,
+`lightbar write failed`, `HITCH_MARK kind=lightbar`.
 
 ## Do not regress
 

@@ -11,6 +11,10 @@ if ! command -v python >/dev/null 2>&1; then
 fi
 echo "==> python scripts/check_docs.py"
 python scripts/check_docs.py
+echo "==> python scripts/test_logs.py"
+python scripts/test_logs.py
+echo "==> python scripts/test_search.py"
+python scripts/test_search.py
 
 # Skip fmt if nothing Rust-related is staged (docs-only commits).
 staged_rs="$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs' || true)"

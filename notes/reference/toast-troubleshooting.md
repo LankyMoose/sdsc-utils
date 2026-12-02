@@ -1,10 +1,10 @@
 # Toast troubleshooting — z-order, remount, slide
 
-**Status:** current + history · **Last verified:** 2026-11-30 (`ea74ac7`)
+**Status:** current + history · **Last verified:** 2026-12-03 (`888f226`)
 **When to read:** toast/Launcher present starvation, wrong toast content,
 connect/open races, or toast z-order with Home/Settings/popup.
 **Contract:** [shell.md](../agent/shell.md) (toast hosting). This note keeps the
-bug history and grep tokens.
+bug history and log tokens; path rules are in [logs.md](logs.md).
 
 The shared shell is kept in the topmost band in every mode; Home is raised above
 Settings/popup, and the toast is raised last above every shell surface. Auto-open
@@ -27,7 +27,7 @@ iced multi-window present starvation: [iced#3108](https://github.com/iced-rs/ice
 
 **Immersive cover:** the primary-monitor Launcher HWND occludes the toast HWND (and unowned `rfd` file dialogs). Do **not** raise the toast above Launcher (present starvation). While immersive, composite the same toast card into the Launcher window (`Float` overlay at cover-local slide pose); keep the toast HWND blank/hidden (no `show_toast_without_activate`, no `move_to`). Parent add/edit shortcut file dialogs to the Launcher HWND via `rfd::FileDialog::set_parent` so the picker opens above the cover.
 
-Debug grep: `ui-diag: place toast gen=`, `ui-diag: sync toast z-order (toast above UI)`, `ui-diag: immersive toast composite gen=`, `ui-diag: file dialog parent hwnd=`.
+Log tokens: `ui-diag: place toast gen=`, `ui-diag: sync toast z-order (toast above UI)`, `ui-diag: immersive toast composite gen=`, `ui-diag: file dialog parent hwnd=`.
 
 ## Queued toast wrong content (Windows)
 
@@ -37,7 +37,7 @@ Symptom: two connect toasts both showed the first pad’s %, then recreate made 
 
 Fix: reuse one toast HWND; on handoff skip hide and **remount** (±1px resize + `RedrawWindow`); `PlaceToast` is generation-guarded.
 
-Debug grep: `ui-diag: toast show`, `ui-diag: place toast gen=`, `ui-diag: toast handoff remount`.
+Log tokens: `ui-diag: toast show`, `ui-diag: place toast gen=`, `ui-diag: toast handoff remount`.
 
 ## Connect toast slide vs Launcher open (Windows)
 
@@ -62,7 +62,7 @@ filter for service-race leftovers.
 
 Auto-open is immediate: the session strips the Connected card on 0→1 auto-open and opens the **Home** at once, so there is no toast to race. The `AfterToast::OpenHome` latch remains as a second layer for service-race leftovers (a Connected card that slipped through still opens Home on slide rest via the machine effect, exactly once — settle consumes the latch, and early dismiss / slide-out finish also emit it). A mid-toast 1→0 clears the latch via `ClearHomeLatch`, so Home never opens after the pads left.
 
-Debug grep: `ui-diag: defer start until toast slide settles`, `ui-diag: connect toast suppressed (immersive auto-open`, `ui-diag: launcher open after toast settle`.
+Log tokens: `ui-diag: defer start until toast slide settles`, `ui-diag: connect toast suppressed (immersive auto-open`, `ui-diag: launcher open after toast settle`.
 
 ### 0→1 Launcher survive toast (robustness)
 
@@ -72,4 +72,4 @@ Toast and Launcher are separate gates. To stop Connected-without-Launcher on tur
 - **Short arrival:** nonempty stretch under 2s does not arm the 5s ghost cooldown (enumerate blip). Stable disconnects still arm it; intentional Power Off still skips.
 - **Pending retry:** `auto_open_pending` is set when 0→1 auto-open gates pass; cleared once Home is visible. Close-in-flight leaves it set; `WindowClosed` retries Home. Confirmed empty clears pending and `clear_after()` even when Home is not visible.
 
-Debug grep: `ui-diag: defer Home until toast slide settles`, `ui-diag: toast Placing->SlidingIn`, `ui-diag: toast SlidingIn->Resting`, `ui-diag: toast show … body=Connected after=OpenHome`, `ui-diag: place toast gen=`, `ui-diag: home open after toast settle`, `ui-diag: skip connect cooldown (intentional power-off)`, `ui-diag: skip connect cooldown (short arrival)`, `ui-diag: hold pad across missed read serial=`, `ui-diag: retry Home open after close`, `ui-diag: reopen gesture suppressed (toast OpenHome pending)`, `ui-diag: immersive connect toast`, `ui-diag: connect toast suppressed (immersive auto-open`.
+Log tokens: `ui-diag: defer Home until toast slide settles`, `ui-diag: toast Placing->SlidingIn`, `ui-diag: toast SlidingIn->Resting`, `ui-diag: toast show … body=Connected after=OpenHome`, `ui-diag: place toast gen=`, `ui-diag: home open after toast settle`, `ui-diag: skip connect cooldown (intentional power-off)`, `ui-diag: skip connect cooldown (short arrival)`, `ui-diag: hold pad across missed read serial=`, `ui-diag: retry Home open after close`, `ui-diag: reopen gesture suppressed (toast OpenHome pending)`, `ui-diag: immersive connect toast`, `ui-diag: connect toast suppressed (immersive auto-open`.

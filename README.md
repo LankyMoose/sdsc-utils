@@ -85,7 +85,8 @@ Current as of 1.7.0 (`assets/screenshots/1.7.0/`; previous sets are kept under `
 
 ## Build
 
-Requires Rust **1.88+** (edition 2024).
+Requires Rust **1.88+** (edition 2024). Python 3 is required for the
+checked-in QA, docs, and log-reading scripts (`python scripts/logs.py`).
 
 ```bash
 cargo build --release
@@ -155,7 +156,7 @@ version-feed mock, portable install/launch controls, and the CEF DLC zip — see
 
 - Release builds use the Windows subsystem (no console window for the tray app).
 - The `.exe` and tray share the same DualSense SVG icon (rasterized at build time via `resvg`, embedded with `winres`).
-- Log file: `%APPDATA%\sdsc-utils\app.log` (grep `hid-worker:` for DualSense HID timing: `enumerate_ms` / `open_ms` / `io_ms` / `total_ms` per poll, Identify, lightbar). Launcher pad input is sampled on the hid-worker thread and read as a snapshot on PadPoll (UI never opens DualSense HID).
+- Logs: `%APPDATA%\sdsc-utils\app.log` on Windows. From a source checkout, `python scripts/logs.py paths` resolves the correct log, trace-lane, and screenshot locations on every platform; search with `python scripts/logs.py find "<token>"`. `hid-trace.log` and detailed trace lanes are debug-only. `hid-worker:` timing (`enumerate_ms` / `open_ms` / `io_ms` / `total_ms` per poll, Identify, lightbar) is in `app.log`. Launcher pad input is sampled on the hid-worker thread and read as a snapshot on PadPoll (UI never opens DualSense HID).
 - Prefs file: `%APPDATA%\sdsc-utils\prefs.json` (notification toggles/threshold/position + lightbar spectrum/enabled + analytics opt-in)
 - Remembered controllers: `%APPDATA%\sdsc-utils\controllers.json` (remembered pads + nicknames)
 - Battery analytics (when enabled): `%APPDATA%\sdsc-utils\analytics.json` (per-pad step samples + in-progress timer)
@@ -194,7 +195,7 @@ DualSense firmware reports battery in **11 coarse steps** (0–10). Percentages 
   - Unix: `$XDG_STATE_HOME/sdsc-utils/app.log` or `~/.local/state/sdsc-utils/app.log`
 - **Second launch takes over** — only one instance runs; launching again terminates the running predecessor and takes over (no silent exit).
 - **Exe icon looks stale in Explorer** — rebuild release, then refresh the folder or restart Explorer (Windows caches icons).
-- **Controller not listed** — wait a few seconds after power-on (presence is scanned every 3s); check the log if open/read fails.
+- **Controller not listed** — wait a few seconds after power-on (presence is scanned every 3s); check the log if open/read fails. For trace lanes, screenshots, and symptom-to-token lookup, see [`notes/reference/logs.md`](notes/reference/logs.md) and run `python scripts/logs.py paths`.
 - **Tray slow to show disconnect** — fixed in 0.1.2 (faster liveness probes). Bluetooth pads can linger in Windows HID briefly after power-off.
 - **Same controller listed twice (USB + Bluetooth)** — fixed in 0.1.3 (MAC-based identity; USB preferred).
 - **Lightbar stuck off or default blue** — fixed in 0.1.6 (separate `LIGHT_OUT` claim, then RGB). If colors stop updating while **Steam is running**, update to 1.4.3 (skips the claim when Steam is open). The app reasserts battery color on change (new pads, color bucket flips, plus a slow backstop) so other software does not keep the bar after a one-shot overwrite. Test with `--set-lightbar 255 100 0`. If it still fails, check the log for HID write errors.

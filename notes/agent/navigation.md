@@ -1,6 +1,6 @@
 # Navigation and feedback — current contract
 
-**Status:** current · **Last verified:** 2026-11-30 (`ea74ac7`)
+**Status:** current · **Last verified:** 2026-12-03 (`888f226`)
 **When to read:** adding or changing controller focus movement, list bounds,
 menu/dropdown behavior, held-stick repeat, or UI sound/haptic cue ownership.
 **Owns:** `src/domain/navigation.rs`, `src/domain/pad.rs`
@@ -111,6 +111,14 @@ Preserve `NavBank` feel unless a deliberate tuning change is requested:
   `python scripts/qa_home_visual.py`, `python scripts/qa_browser_grid_scroll.py`.
 - Idle redraw QA after clock changes:
   `python scripts/qa_idle_redraw.py --scenario osk --assert`.
+
+## Diagnostics
+
+Start with [logs.md](../reference/logs.md). Focus/routing detail is in
+`input.jsonl` (`pad.route`, `pad.action`, `pad.gated`, `pad.gap`) and cue output
+is in `app.log` (`ui-diag: ui cue kind=`, `ui-diag: pad owner=`). Search a flow
+with `python scripts/logs.py flow <id>`; resolve paths with
+`python scripts/logs.py paths`.
 
 ## Do not regress
 

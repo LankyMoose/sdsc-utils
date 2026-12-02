@@ -12,6 +12,9 @@ Documentation is organized by **document type**, not by topic alone:
 **Read only what your task touches.** Do not load unrelated contracts. If a
 task spans subsystems, read each matching contract.
 
+Debugging a symptom? Start with [`reference/logs.md`](reference/logs.md) for
+the file/token index, then the owning contract.
+
 ## Current contracts
 
 | Contract | Open when you touch… |
@@ -29,8 +32,9 @@ task spans subsystems, read each matching contract.
 |---|---|
 | [browser-engine.md](reference/browser-engine.md) | CEF layout, DOM/cursor internals, build prerequisites, runtime paths, engine gaps. |
 | [cef-api.md](reference/cef-api.md) | CEF 156 API map, thread/ownership rules, adding a browser capability. |
+| [logs.md](reference/logs.md) | Log/trace/shot locations, build matrix, lane map, symptom-to-token index, portable read commands. |
 | [launcher-immersive.md](reference/launcher-immersive.md) | Launcher enter ceremony, idle/sleep, art pipeline, strip/position-rail mechanics. |
-| [toast-troubleshooting.md](reference/toast-troubleshooting.md) | Toast z-order, remount, slide, connect/open races, grep tokens. |
+| [toast-troubleshooting.md](reference/toast-troubleshooting.md) | Toast z-order, remount, slide, connect/open races, log tokens. |
 | [tracing.md](reference/tracing.md) | `SDSC_TRACE` sessions, redraw counters, pad/action traces, replay CLI. |
 | [install-qa.md](reference/install-qa.md) | Loopback install/update console, CEF DLC flow, private appdata, QA env. |
 | [ui-lockup-playbook.md](reference/ui-lockup-playbook.md) | Chasing UI/pad freezes, hitch marks, HID stalls, log signatures. |

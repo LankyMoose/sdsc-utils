@@ -27,7 +27,11 @@ contracts or history.
 | Run app (tray + HID + UI, one process) | `cargo run` |
 | UI-only check (no CEF compile) | `cargo check --no-default-features` |
 | List connected controllers | `sdsc-utils --list-controllers` |
-| Latest session action timeline | `sdsc-utils --trace-last` |
+| Where are the logs/traces? | `python scripts/logs.py paths` |
+| Search logs + trace lanes | `python scripts/logs.py find "cursor dock"` |
+| Search code without rg/grep | `python scripts/search.py "pattern" src --regex` |
+| Latest trace digest | `python scripts/logs.py summary` |
+| Latest session action timeline | `python scripts/logs.py timeline` |
 | Home pixel QA | `python scripts/qa_home_visual.py` |
 | Browser pixel QA | `python scripts/qa_browser_visual.py` |
 | Tabs-view QA | `python scripts/qa_browser_grid.py` |
@@ -35,6 +39,19 @@ contracts or history.
 
 The full QA matrix, automation env, and trace commands are in
 [`notes/agent/testing.md`](notes/agent/testing.md).
+
+## Logs and traces
+
+- `app.log` is the human-readable INFO/WARN/ERROR stream on every build.
+  `hid-trace.log` and most `ui-diag`/`hid-diag` detail are debug-only; trace
+  defaults to `full` in debug and `actions` in release.
+- Do not infer paths from `--trace-path`: trace lanes live under
+  `<data>/trace/session-<id>/`, while `app.log` is in the log dir (different on
+  macOS/Linux). Run `python scripts/logs.py paths`.
+- Use `python scripts/logs.py` for tail/search/timeline/flow. Never assume
+  `rg`, `grep`, `jq`, `tail`, or shell path expansion.
+- Full path rules, build matrix, lane map, and symptom index:
+  [`notes/reference/logs.md`](notes/reference/logs.md).
 
 ## Project shape
 
@@ -110,6 +127,10 @@ cargo build
   `analytics.json`, `app.log`.
 - **Debug-only code is gated by `cfg(debug_assertions)`**, not a Cargo feature.
   Release builds compile it out; do not make release logging noisy or expensive.
+- **Agent commands are portable.** Use one checked-in invocation (`cargo`,
+  `git`, `python scripts/...`, `bash scripts/ci.sh`). Do not document `rg`,
+  `grep`, `sed`, `awk`, `jq`, `find`, `head`, `tail`, pipes, or shell variable
+  expansion; put filtering in Python. `scripts/check_docs.py` enforces this.
 - **One physical shell HWND.** Home/Browser/Launcher are modes, not windows.
   Mode switches happen in place; the warm window is hidden/resumed by PS. See
   [`notes/agent/shell.md`](notes/agent/shell.md).
@@ -142,7 +163,7 @@ cargo build
 | `src/games/` | Steam library scan, launch, process matching | `mod.rs` |
 | `src/platform/` | Logging, app metadata, autostart, crash-restart, device watch, file icons, MSIX, UI sounds, wgpu diagnostics, Win32 helpers | `mod.rs` |
 | `src/bin/` | `sdsc-utils` app entry; `gen_msix_logos` | `sdsc-utils.rs` |
-| `packaging/`, `scripts/`, `assets/` | MSIX manifests/packing, CI/QA scripts, icons/sounds/screenshots | `pack-msix.ps1` |
+| `packaging/`, `scripts/`, `assets/` | MSIX manifests/packing, CI/QA/diagnostics scripts, icons/sounds/screenshots | `pack-msix.ps1`, `logs.py` |
 
 Tests are inline `#[cfg(test)] mod tests` next to the code; there is no `tests/`
 directory.
@@ -192,4 +213,5 @@ about a card fill, focus ring, or transition pose.
 | Focus movement, list bounds, menus, held stick, sound/haptic cues | [`notes/agent/navigation.md`](notes/agent/navigation.md) |
 | Redraw clocks, animation, shaders, theme, reduced motion, transparency | [`notes/agent/rendering.md`](notes/agent/rendering.md) |
 | CI, tests, flaky tests, offscreen QA, screenshots, tracing | [`notes/agent/testing.md`](notes/agent/testing.md) |
+| Logs, trace lanes, shots, “where is the log for X” | [`notes/reference/logs.md`](notes/reference/logs.md) |
 | Directory/topic lookup | [Codebase map](#codebase-map) above; [`notes/README.md`](notes/README.md) for deep references |

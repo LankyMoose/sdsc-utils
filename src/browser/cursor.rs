@@ -959,16 +959,29 @@ impl CursorRuntime {
                     None => format!("#{i} gone"),
                 },
             };
+            let from_target = describe(before);
+            let to_target = describe(self.cursor.attached);
             crate::platform::app_log::info(format!(
-                "cursor dock {} -> {} stick=({:.2},{:.2}) rstick=({:.2},{:.2}) scrolling={} pos=({bx:.0},{by:.0})",
-                describe(before),
-                describe(self.cursor.attached),
+                "cursor dock {from_target} -> {to_target} stick=({:.2},{:.2}) rstick=({:.2},{:.2}) scrolling={} pos=({bx:.0},{by:.0})",
                 sample.lstick_x,
                 sample.lstick_y,
                 sample.rstick_x,
                 sample.rstick_y,
                 u8::from(scrolling),
             ));
+            crate::platform::trace::event(crate::platform::trace::Lane::Browser, "cursor.dock")
+                .field("from_id", before)
+                .field("to_id", self.cursor.attached)
+                .field("from", from_target)
+                .field("to", to_target)
+                .field("x", self.cursor.x)
+                .field("y", self.cursor.y)
+                .field("stick_x", sample.lstick_x)
+                .field("stick_y", sample.lstick_y)
+                .field("rstick_x", sample.rstick_x)
+                .field("rstick_y", sample.rstick_y)
+                .field("scrolling", scrolling)
+                .emit();
         }
 
         let axis = match self.scroll_axis {

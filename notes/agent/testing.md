@@ -1,12 +1,14 @@
 # Testing, QA, and diagnostics — current contract
 
-**Status:** current · **Last verified:** 2026-11-30 (`ea74ac7`)
+**Status:** current · **Last verified:** 2026-12-03 (`888f226`)
 **When to read:** running CI, adding tests, chasing a flaky test, writing or
 running QA, capturing screenshots, or adding diagnostics/tracing.
-**Owns:** `scripts/ci.sh`, `scripts/qa_*.py`, `.github/workflows/ci.yml`,
+**Owns:** `scripts/ci.sh`, `scripts/qa_*.py`, `scripts/logs.py`,
+`scripts/test_logs.py`, `scripts/search.py`, `scripts/test_search.py`,
+`scripts/repeat_tests.py`, `.github/workflows/ci.yml`,
 `.githooks/`, `src/platform/redraw_stats.rs`, `src/platform/trace/`
 **Deep detail:** [tracing.md](../reference/tracing.md),
-[install-qa.md](../reference/install-qa.md),
+[logs.md](../reference/logs.md), [install-qa.md](../reference/install-qa.md),
 [ui-lockup-playbook.md](../reference/ui-lockup-playbook.md)
 
 ## CI order
@@ -23,7 +25,9 @@ cargo test --all-targets
 cargo build
 ```
 
-`scripts/ci.sh` also runs release clippy/build:
+`scripts/ci.sh` also runs `python scripts/check_docs.py`,
+`python scripts/test_logs.py`, `python scripts/test_search.py`, and release
+clippy/build:
 
 ```bash
 cargo clippy --release --all-targets -- -D warnings
@@ -41,7 +45,8 @@ prove a clean release because `cfg(debug_assertions)` compiles out whole items.
 - CI's MSRV job runs
   `cargo +1.89 check --locked --all-targets --no-default-features` (UI-only;
   CEF needs the pinned toolchain).
-- `.githooks/pre-commit` runs `python scripts/check_docs.py`, then
+- `.githooks/pre-commit` runs `python scripts/check_docs.py`,
+  `python scripts/test_logs.py`, and `python scripts/test_search.py`, then
   `cargo fmt --all` on staged `.rs` files and re-stages them.
   `.githooks/pre-push` runs `scripts/ci.sh`. Bypass only with `--no-verify`.
 - CI push triggers are `main`/`master` (plus all PRs). `browser/main` pushes do
@@ -116,11 +121,10 @@ shared globals first.
 - Reproduce with a loop and `--test-threads=16` rather than re-running:
   ```bash
   cargo test --lib
-  BIN=$(ls -t target/debug/deps/sdsc_utils-*.exe | head -1)
-  for i in $(seq 1 400); do
-    "$BIN" --test-threads=16 2>&1 | grep -E "^failures:" -A 5
-  done
+  python scripts/repeat_tests.py --iterations 400 --test-threads 16
   ```
+  The script finds the newest test binary on any platform and prints the failing
+  iteration output; no shell glob/pipe recipe.
 - Any test that mutates a process-global must take that global's test lock.
   Current Launcher image cache:
   `ui::launcher::icon_cache::with_cache_lock` → `CACHE.with_test_lock`; tests
@@ -136,6 +140,12 @@ shared globals first.
 
 ## Diagnostics
 
+**Where to look first:** [logs.md](../reference/logs.md) has the path rules,
+build matrix, lane map, and symptom-to-token index. Resolve paths and search
+with `python scripts/logs.py` (never assume `rg`, `grep`, `jq`, or `tail`).
+Debug builds default to `full` tracing; release defaults to `actions`, and
+some detail events are debug-only.
+
 - Add **debug-only** diagnostic logging for new work (`cfg(debug_assertions)` or
   helpers that no-op in release: `hid_diag::diag_info`/`diag_warn`,
   `app_log::hid_trace`/`mark_hitch`). Release builds stay quiet and cheap.
@@ -144,7 +154,8 @@ shared globals first.
   user mark.
 - If the UI can freeze, add a debug-only mark that does not rely on the iced UI
   thread (F7/F8 + `HITCH_MARK`).
-- Keep normal `app.log` warn/error for real user-facing failures in all builds.
+- Keep `app.log` low-volume; warnings/errors for real user-facing failures stay
+  in all builds. Debug-only detail goes to `hid-trace.log` or a trace lane.
 - Never leave high-volume HID traces or hitch-report UI enabled in `--release`.
 
 Tracing levels (`SDSC_TRACE`):
@@ -156,8 +167,10 @@ Tracing levels (`SDSC_TRACE`):
 | `full` | Actions plus every lane's detail events. |
 
 Debug builds default to `full`; release defaults to `actions`. Use
-`sdsc-utils --trace-last`, `--trace-follow <flow-id>`, `--trace-replay`, and
-`--trace-failures`. See [tracing.md](../reference/tracing.md).
+`python scripts/logs.py timeline`, `python scripts/logs.py flow <id>`, and
+`python scripts/logs.py find`; the native `--trace-*`/`--trace-replay` commands
+remain available when the binary is built. See
+[tracing.md](../reference/tracing.md).
 
 ## Verification matrix
 

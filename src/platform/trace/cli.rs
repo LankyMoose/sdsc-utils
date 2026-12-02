@@ -623,16 +623,27 @@ fn audit(dir: &Path) -> ExitCode {
 fn is_failure(outcome: &str) -> bool {
     !matches!(
         outcome,
-        "completed"
-            | "settled"
-            | "sent"
+        "accepted"
+            | "completed"
             | "dispatched"
-            | "routed"
+            | "handled"
+            | "installed"
+            | "launched"
+            | "load_finished"
+            | "moved"
+            | "navigated"
+            | "ok"
             | "opened"
-            | "started"
             | "pass"
             | "pass_resolved"
-            | "ok"
+            | "routed"
+            | "sent"
+            | "settled"
+            | "shown"
+            | "started"
+            | "surface_closed"
+            | "updated"
+            | "url_changed"
     )
 }
 
@@ -677,6 +688,9 @@ mod tests {
     fn failure_predicate_covers_expected_statuses() {
         assert!(!is_failure("settled"));
         assert!(!is_failure("pass_resolved"));
+        assert!(!is_failure("handled"));
+        assert!(!is_failure("load_finished"));
+        assert!(!is_failure("launched"));
         assert!(is_failure("noop"));
         assert!(is_failure("suppressed"));
         assert!(is_failure("unfinished"));

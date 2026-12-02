@@ -66,7 +66,7 @@ repeated hold lines, rare `caller=lightbar` writes.
   starvation fits `steam=1`)?
 - Did pad 2's player LED ever light (BT link up) vs blink (pairing)?
 
-## Grep tokens
+## Log tokens
 
 - `hidapi_refresh deferred input_hot=1` — freeze active (runs of these with no
   `hidapi_refresh end` between = blind window; correlate with missing 0→1)

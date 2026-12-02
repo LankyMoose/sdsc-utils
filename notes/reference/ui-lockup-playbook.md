@@ -1,6 +1,6 @@
 # UI lock-up / HID fight playbook
 
-**Status:** playbook · **Last verified:** 2026-11-30 (`ea74ac7`)
+**Status:** playbook · **Last verified:** 2026-12-03 (`888f226`)
 **When to read:** chasing UI/pad freezes, extending debug diagnostics, or
 reading hitch marks.
 **Contracts:** [testing.md](../agent/testing.md) (diagnostics),
@@ -26,11 +26,16 @@ Historical evidence of the ~5s freezes is preserved below (`last_op=hidapi_new`,
 
 ## Log locations
 
+Resolve paths with `python scripts/logs.py paths`; the full platform/build map
+is in [logs.md](logs.md).
+
 | File | Role |
 |------|------|
-| `%APPDATA%\sdsc-utils\app.log` | Edge summaries, second timestamps, 1 MB rotate → `app.log.1` |
-| `%APPDATA%\sdsc-utils\hid-trace.log` | Every HID open / write / read, **ms** timestamps, 16 MB rotate → `hid-trace.log.1` |
+| `<log dir>/app.log` | Edge summaries, second timestamps, 1 MB rotate → `app.log.1` |
+| `<log dir>/hid-trace.log` | Every HID open / write / read, **ms** timestamps, 16 MB rotate → `hid-trace.log.1`; debug only |
 
+On Windows `<log dir>` is `%APPDATA%\sdsc-utils`; on macOS/Linux it is the
+state directory (`$XDG_STATE_HOME/sdsc-utils` or `~/.local/state/sdsc-utils`).
 Logger: [`src/platform/app_log.rs`](../../src/platform/app_log.rs). Phase + watchdog: [`src/controller/hid/diag.rs`](../../src/controller/hid/diag.rs).
 
 ## Known internal causes (historical)
@@ -59,7 +64,7 @@ Now: empty device cache still uses EMPTY cadence (first connect); once pads are 
 
 Shell client mode has no local `INPUT_SNAPSHOT` (`shell: client mode (service owns HID + tray)`). Pre-fix F8 showed `pads=0 reason=NeverPublished` even with live pads via IPC — a red herring. Marks now stamp last PadInput / Controllers context and include `client=1`.
 
-## Grep tokens
+## Log tokens
 
 ### `hid-trace.log`
 
@@ -111,15 +116,16 @@ Shell client mode has no local `INPUT_SNAPSHOT` (`shell: client mode (service ow
 ## Suggested verify after this fix
 
 - Pad nav >30 s; Identify (~1s, 4 flashes); F7/F8 if anything still freezes.
-- Grep `slow op=hidapi_new` / `last_op=hidapi_new` — should be **absent**.
-- Grep `hidapi_refresh` — should not fire every sample; while Launcher is open with pads, prefer `deferred input_hot=1` over `begin`/`slow op=hidapi_refresh ms=5xxx`.
+- Search `slow op=hidapi_new` / `last_op=hidapi_new` — should be **absent**.
+- Search `hidapi_refresh` — should not fire every sample; while Launcher is open with pads, prefer `deferred input_hot=1` over `begin`/`slow op=hidapi_refresh ms=5xxx`.
 - Shell client: F8 should show `client=1` and non-zero pads when IPC edges are flowing (not `NeverPublished`).
 - Confirm Identify / lightbar / power-off / running badge / connect-disconnect.
 
 ## 5–30s playbook (hidapi_refresh + client F8)
 
 1. Reproduce pad stall on Launcher / pad-input (debug build). Note wall clock or press **F8**.
-2. Grep `app.log` for the session id, then **5–30 s before** the mark:
+2. Search `app.log` for the session id, then **5–30 s before** the mark
+   (`python scripts/logs.py find "<session-id>" --source app`):
    - `worker stall … last_op=hidapi_refresh` → `slow op=hidapi_refresh ms≈5xxx`
    - matching `ui-diag: pad-input stall gap_ms≈5xxx`
 3. If the process logged `shell: client mode`, ignore bare `pads=0 reason=NeverPublished` on F8 unless the line also lacks `client=1` (pre-honesty builds). Prefer service-side `hid-diag` / shell `pad-input stall`.

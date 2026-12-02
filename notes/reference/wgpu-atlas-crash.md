@@ -1,6 +1,6 @@
 # wgpu iced image atlas crash
 
-**Status:** do-not-regress · **Last verified:** 2026-11-30 (`ea74ac7`)
+**Status:** do-not-regress · **Last verified:** 2026-12-03 (`888f226`)
 **When to read:** tray panic + `crash-restart`, iced/wgpu atlas panic,
 `Texture::create_view`, or transparent-window stress.
 **Contract:** [rendering.md](../agent/rendering.md) (backend/atlas checks).
@@ -91,7 +91,7 @@ was involved; the surface-error burst before the panic is the tell.
 | Open Settings while toast Resting | Another cold `create_renderer`; compare |
 | Display sleep/lock → wake → PS button (open Launcher) | Crash D: surface-error burst first (`Error Other when presenting surface`), then atlas `create_view` panic on the dead device |
 
-Debug grep: `wgpu-diag:`, `ui-diag: launcher cold open`, `launcher opened`, `toast hide`, `PANIC at`, `PANIC_BACKTRACE`, `create_renderer` (in backtrace), `presenting surface` (device-loss tell before D).
+Log tokens: `wgpu-diag:`, `ui-diag: launcher cold open`, `launcher opened`, `toast hide`, `PANIC at`, `PANIC_BACKTRACE`, `create_renderer` (in backtrace), `presenting surface` (device-loss tell before D).
 
 ## Mitigations landed
 
@@ -103,7 +103,7 @@ Debug grep: `wgpu-diag:`, `ui-diag: launcher cold open`, `launcher opened`, `toa
 6. **Icon downscale cache** — still useful for grow/edit; not the primary create_renderer fix.
 7. **Toast warm sentinel** — unchanged (compositor for overlays).
 
-## Grep tokens
+## Log tokens
 
 - `PANIC at` / `PANIC_BACKTRACE`
 - `iced_wgpu::image texture atlas` / `Texture::create_view` / `create_renderer`

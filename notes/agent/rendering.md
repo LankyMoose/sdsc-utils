@@ -1,6 +1,6 @@
 # Rendering and visual motion — current contract
 
-**Status:** current · **Last verified:** 2026-11-30 (`ea74ac7`)
+**Status:** current · **Last verified:** 2026-12-03 (`888f226`)
 **When to read:** adding a per-window clock, animated widget, cursor/scroll
 consumer, shader, theme token, transition, or transparency/backend behavior.
 **Owns:** `src/ui/pull.rs`, `src/ui/motion.rs`, `src/ui/theme.rs`,
@@ -126,6 +126,11 @@ Launcher Settings → Immersive → **Reduced motion** (`System` default / `On` 
   mitigation. Do not change backend preference without a visual + stress test.
 
 ## Idle verification
+
+Log paths and the full symptom index are in
+[logs.md](../reference/logs.md). `SDSC_DEBUG_REDRAW=1` writes `ui-redraw:`
+snapshots to `app.log`; search them with
+`python scripts/logs.py find "ui-redraw" --source app`.
 
 ```bash
 python scripts/qa_idle_redraw.py --scenario osk
