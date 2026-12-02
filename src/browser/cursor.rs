@@ -88,11 +88,11 @@ pub const BREAK_LATCH_GRACE_SECS: f32 = 0.3;
 pub const BREAK_KICK: f32 = 800.0;
 /// Right-stick scroll speed at full deflection, px/s.
 pub const SCROLL_SPEED: f32 = 1500.0;
-/// Engine viewport the cursor space matches. The engine resizes its
-/// offscreen surface to the browser card's page area (16:9), so this is the
-/// startup/default size; live cursors carry their own `view_w/view_h`.
-pub const VIEWPORT_W: f32 = 800.0;
-pub const VIEWPORT_H: f32 = 600.0;
+/// Fallback viewport for tests and non-live construction helpers. Live
+/// browser cursor/page/panel/app-state must be constructed with the real
+/// page viewport; never use these for live runtime clamping.
+pub const DEFAULT_VIEWPORT_W: f32 = 800.0;
+pub const DEFAULT_VIEWPORT_H: f32 = 600.0;
 
 /// Directional jump axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,10 +194,11 @@ fn band_metrics(from: (f32, f32, f32, f32), to: &Focusable, dir: JumpDir) -> (f3
 }
 
 impl Cursor {
-    pub fn new() -> Self {
+    pub fn new(view_w: f32, view_h: f32) -> Self {
+        let (view_w, view_h) = (view_w.max(1.0), view_h.max(1.0));
         Self {
-            x: VIEWPORT_W / 2.0,
-            y: VIEWPORT_H / 2.0,
+            x: view_w / 2.0,
+            y: view_h / 2.0,
             vx: 0.0,
             vy: 0.0,
             attached: None,
@@ -215,8 +216,8 @@ impl Cursor {
             was_turbo: false,
             nudge_morph: None,
             visible: true,
-            view_w: VIEWPORT_W,
-            view_h: VIEWPORT_H,
+            view_w,
+            view_h,
         }
     }
 
@@ -235,7 +236,7 @@ impl Cursor {
 
     /// Reset for a fresh document: recenter in the **live** viewport and
     /// drop docks/flights/velocity. User preferences (magnet) and the live
-    /// bounds survive — replacing the cursor with `Cursor::new()` would
+    /// bounds survive — replacing the cursor with `Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H)` would
     /// silently clamp it back to the compile-time 800x600 defaults, which is
     /// exactly the "cursor trapped in the top-left quarter" bug.
     pub fn reset_for_page(&mut self) {
@@ -270,14 +271,12 @@ impl Cursor {
     }
 }
 
-impl Default for Cursor {
-    /// A fresh cursor is a live one: centered, magnetized, visible — the
-    /// same as [`Cursor::new`]. (A derived `Default` would park it at
-    /// (0,0) with the magnet off, which silently disables autofocus
-    /// docking on any page state built by derivation — observed on new
-    /// tabs.)
-    fn default() -> Self {
-        Self::new()
+#[cfg(test)]
+impl Cursor {
+    /// Test-only fallback cursor. Live paths must use [`Cursor::new`] with the
+    /// real page viewport.
+    fn test_default() -> Self {
+        Self::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H)
     }
 }
 
@@ -371,6 +370,19 @@ impl Cursor {
             let held = item.is_some_and(|it| self.inside_expanded(it, HOLD_PAD));
             if pushed || !held {
                 let was = self.attached;
+                #[cfg(debug_assertions)]
+                if !held && !pushed {
+                    let rect = item.map(|it| (it.x, it.y, it.w, it.h));
+                    crate::platform::app_log::info(format!(
+                        "cursor detach attached={was:?} reason=hold_lost pos=({:.1},{:.1}) rect={rect:?} deflect={deflect:.2} docked_for={:.3} stick=({:.2},{:.2}) scrolling={}",
+                        self.x,
+                        self.y,
+                        self.docked_for,
+                        lx,
+                        ly,
+                        u8::from(scrolling),
+                    ));
+                }
                 self.attached = None;
                 if pushed {
                     self.no_dock = was;
@@ -894,10 +906,10 @@ pub struct CursorRuntime {
     pub last_dock_change: Option<Instant>,
 }
 
-impl Default for CursorRuntime {
-    fn default() -> Self {
+impl CursorRuntime {
+    pub fn with_viewport(view_w: f32, view_h: f32) -> Self {
         Self {
-            cursor: Cursor::new(),
+            cursor: Cursor::new(view_w, view_h),
             focusables: Vec::new(),
             analog_at: None,
             scroll_axis: None,
@@ -907,6 +919,13 @@ impl Default for CursorRuntime {
             dom_reseed_pending: false,
             last_dock_change: None,
         }
+    }
+}
+
+#[cfg(test)]
+impl Default for CursorRuntime {
+    fn default() -> Self {
+        Self::with_viewport(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H)
     }
 }
 
@@ -1075,10 +1094,23 @@ impl CursorRuntime {
 
 /// Shared handle to one tab's cursor runtime. Clones share the same state;
 /// dormant tabs each own their own handle.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct CursorHandle(Arc<Mutex<CursorRuntime>>);
 
+#[cfg(test)]
+impl Default for CursorHandle {
+    fn default() -> Self {
+        Self::with_viewport(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H)
+    }
+}
+
 impl CursorHandle {
+    pub fn with_viewport(view_w: f32, view_h: f32) -> Self {
+        Self(Arc::new(Mutex::new(CursorRuntime::with_viewport(
+            view_w, view_h,
+        ))))
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, CursorRuntime> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1201,8 +1233,11 @@ mod tests {
         // Fresh page states derive their cursor: it must be centered,
         // magnetized and visible — a derived (0,0)/magnet-off default
         // silently disabled autofocus docking on new tabs.
-        let c = Cursor::default();
-        assert_eq!((c.x, c.y), (VIEWPORT_W / 2.0, VIEWPORT_H / 2.0));
+        let c = Cursor::test_default();
+        assert_eq!(
+            (c.x, c.y),
+            (DEFAULT_VIEWPORT_W / 2.0, DEFAULT_VIEWPORT_H / 2.0)
+        );
         assert!(c.magnet);
         assert!(c.visible);
         assert!(c.attached.is_none());
@@ -1211,7 +1246,7 @@ mod tests {
 
     #[test]
     fn reset_for_page_keeps_live_viewport_bounds() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.set_viewport(1734.0, 860.0);
         c.x = 10.0;
         c.y = 20.0;
@@ -1226,15 +1261,15 @@ mod tests {
 
     #[test]
     fn free_cursor_clamps_to_viewport() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.move_by(-9999.0, 9999.0);
-        assert_eq!((c.x, c.y), (0.0, VIEWPORT_H));
+        assert_eq!((c.x, c.y), (0.0, DEFAULT_VIEWPORT_H));
         assert!(c.attached.is_none());
     }
 
     #[test]
     fn snap_attaches_nearby_and_releases_when_leaving() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 110.0;
         c.y = 115.0;
@@ -1253,7 +1288,7 @@ mod tests {
 
     #[test]
     fn snap_picks_nearest_on_overlap() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0), link(2, 140.0, 100.0)];
         // Inside both rects (+pad): docks the nearer center (190 vs 150).
         c.x = 180.0;
@@ -1264,7 +1299,7 @@ mod tests {
 
     #[test]
     fn jump_flies_to_target_and_docks_on_arrival() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0), link(2, 400.0, 100.0)];
         c.x = 110.0;
         c.y = 115.0;
@@ -1337,7 +1372,7 @@ mod tests {
                 url: None,
             },
         ];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.set_viewport(1734.0, 860.0);
         c.x = 1431.0;
         c.y = 295.0;
@@ -1351,7 +1386,7 @@ mod tests {
     #[test]
     fn jump_travel_is_a_fixed_150ms_regardless_of_distance() {
         let items = [link(2, 500.0, 100.0)];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.x = 110.0;
         c.y = 115.0;
         assert!(c.jump(JumpDir::Right, &items));
@@ -1368,8 +1403,8 @@ mod tests {
 
     #[test]
     fn turbo_doubles_the_cursor_speed() {
-        let mut slow = Cursor::new();
-        let mut fast = Cursor::new();
+        let mut slow = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
+        let mut fast = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         slow.view_w = 10_000.0;
         fast.view_w = 10_000.0;
         slow.x = 100.0;
@@ -1387,7 +1422,7 @@ mod tests {
     #[test]
     fn nudge_morphs_directly_between_target_shapes() {
         let items = [link(1, 100.0, 100.0), link(2, 500.0, 100.0)];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.x = 150.0;
         c.y = 115.0;
         c.snap(&items);
@@ -1415,7 +1450,7 @@ mod tests {
     #[test]
     fn turbo_disables_docking_and_resnaps_in_place_on_release() {
         let items = [link(1, 100.0, 100.0)];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.x = 150.0;
         c.y = 115.0;
         c.snap(&items);
@@ -1432,7 +1467,7 @@ mod tests {
     #[test]
     fn analog_stick_clamps_at_the_page_edges() {
         // The page surface starts at y=0; no browser chrome above it.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.x = 400.0;
         c.y = 20.0;
         for _ in 0..60 {
@@ -1450,7 +1485,7 @@ mod tests {
         // A row edge is a no-op: no cone fallback into the next row.
         let row = link(1, 100.0, 300.0);
         let off_row = link(2, 500.0, 500.0);
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.x = 150.0;
         c.y = 315.0;
         c.attached = Some(1);
@@ -1464,7 +1499,7 @@ mod tests {
         let row = link(1, 100.0, 300.0);
         let same = link(2, 300.0, 300.0);
         let off = link(3, 500.0, 100.0);
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.x = 150.0;
         c.y = 315.0;
         c.attached = Some(1);
@@ -1487,7 +1522,7 @@ mod tests {
             url: None,
         };
         let items = [row, tall];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.x = 150.0;
         c.y = 315.0;
         c.attached = Some(1);
@@ -1504,13 +1539,13 @@ mod tests {
     fn free_horizontal_row_jump_uses_the_point_row() {
         let same = link(1, 300.0, 300.0);
         let off = link(2, 500.0, 100.0);
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.x = 150.0;
         c.y = 315.0;
         assert!(c.jump_row(JumpDir::Right, &[same, off.clone()]));
         assert_eq!(c.fly_to, Some((350.0, 315.0)));
         // No target containing the point's row: no-op, not a diagonal hop.
-        let mut c2 = Cursor::new();
+        let mut c2 = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c2.x = 150.0;
         c2.y = 315.0;
         assert!(!c2.jump_row(JumpDir::Right, &[off]));
@@ -1519,7 +1554,7 @@ mod tests {
 
     #[test]
     fn stick_input_cancels_flight() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(2, 400.0, 100.0)];
         c.x = 110.0;
         c.y = 115.0;
@@ -1532,7 +1567,7 @@ mod tests {
 
     #[test]
     fn dock_blend_morphs_both_directions() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         // Dock inside the pad: blend eases 0 → 1 over ticks, never jumps.
         c.x = 205.0;
@@ -1570,7 +1605,7 @@ mod tests {
 
     #[test]
     fn diagonal_stick_moves_both_axes_proportionally() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.advance(0.5, -0.5, 0.1, &[]);
         assert!(c.x > 400.0, "right, x={}", c.x);
         assert!(c.y < 300.0, "up, y={}", c.y);
@@ -1585,7 +1620,7 @@ mod tests {
 
     #[test]
     fn velocity_builds_and_friction_settles() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.advance(1.0, 0.0, 0.05, &[]);
         let v1 = c.vx;
         assert!(v1 > 0.0);
@@ -1606,7 +1641,7 @@ mod tests {
         // Regression: velocity used to freeze on neutral ticks (the UI
         // skipped integration), so pushing left after releasing right kept
         // drifting right until the stale velocity bled off.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.magnet = false;
         for _ in 0..10 {
             c.advance(1.0, 0.0, 0.016, &[]);
@@ -1632,7 +1667,7 @@ mod tests {
 
     #[test]
     fn advance_respects_magnet_flag() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.magnet = false;
         let items = [link(1, 100.0, 100.0)];
         c.x = 110.0;
@@ -1647,7 +1682,7 @@ mod tests {
         // 10px outside the rect (+8px pad): no outline, and the click is
         // the free point — there is no gravity well to fall into or yank
         // toward.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 210.0;
         c.y = 115.0;
@@ -1664,7 +1699,7 @@ mod tests {
     #[test]
     fn jump_flies_to_top_page_target_and_docks() {
         // D-pad Up from a lower target lands on the target above it.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let top = link(1, 300.0, 10.0);
         let bottom = link(2, 300.0, 100.0);
         let items = [top, bottom];
@@ -1688,7 +1723,7 @@ mod tests {
     fn docked_jump_stays_in_the_docked_band() {
         // Direction is the gate; shared row extent decides eligibility
         // before any distance scoring.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let omni = Focusable {
             id: 1,
             x: 228.0,
@@ -1743,7 +1778,7 @@ mod tests {
         let d = page_btn(4, 150.0, 200.0, 80.0, 40.0);
         let items = [a, b, c, d];
         for (from, x) in [(3u64, 75.0f32), (4, 190.0)] {
-            let mut cur = Cursor::new();
+            let mut cur = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
             cur.attached = Some(from);
             cur.x = x;
             cur.y = 220.0;
@@ -1768,7 +1803,7 @@ mod tests {
         let right = page_btn(2, 250.0, 100.0, 100.0, 50.0);
         let below_right = page_btn(3, 220.0, 220.0, 100.0, 50.0);
         let items = [current, right, below_right];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.attached = Some(1);
         c.x = 150.0;
         c.y = 150.0;
@@ -1790,7 +1825,7 @@ mod tests {
         let tile = page_btn(6, 141.0, 50.0, 141.0, 36.0);
         let banner = page_btn(7, 0.0, 0.0, 400.0, 18.0);
         let items = [logo, tile, banner];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.attached = Some(6);
         c.x = 211.5;
         c.y = 68.0;
@@ -1810,7 +1845,7 @@ mod tests {
         let near = link(1, 141.0, 50.0);
         let far = link(2, 14.0, 188.0);
         let items = [top, near, far];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.attached = Some(9);
         c.x = 200.0;
         c.y = 10.0;
@@ -1830,7 +1865,7 @@ mod tests {
         let last = link(1, 16.0, 552.0);
         let below = link(2, 16.0, 607.0);
         let items = [last, below];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.attached = Some(1);
         c.x = 66.0;
         c.y = 567.0;
@@ -1842,7 +1877,7 @@ mod tests {
     fn snap_ignores_offscreen_page_targets() {
         let below = link(2, 16.0, 607.0);
         let items = [below];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.x = 66.0;
         c.y = 600.0;
         c.snap(&items);
@@ -1855,7 +1890,7 @@ mod tests {
         // 600px viewport; the click must clamp to the visible edge area.
         let tall = page_btn(2, 420.0, 583.0, 480.0, 270.0);
         let items = [tall];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.attached = Some(2);
         c.x = 660.0;
         c.y = 600.0;
@@ -1879,7 +1914,7 @@ mod tests {
         // Trace case: Right from a page link hopped through a tiny 13x15
         // button instead of the wide same-row neighbor. Rect-nearest
         // scoring fixes the interception.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let tiny = Focusable {
             id: 2,
             x: 674.0,
@@ -1908,7 +1943,7 @@ mod tests {
     fn jump_into_void_stays_put() {
         // D-pad past the top element is a no-op: jump-only movement stays
         // exactly put.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let top = link(1, 200.0, 0.0);
         let items = [top];
         c.x = 250.0;
@@ -1928,7 +1963,7 @@ mod tests {
         // 32px into the viewport's bottom edge and off the element. The
         // attached link's center sits a fraction below the point, which is
         // what used to authorize the nudge.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let last = link(61, 115.0, 554.0);
         let items = [last];
         c.x = 165.0;
@@ -1943,7 +1978,7 @@ mod tests {
 
     #[test]
     fn docked_cursor_is_pinned_until_pushed() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -1967,7 +2002,7 @@ mod tests {
         // The t=4311 trace: pushing onto a target with the stick still
         // deflected must NOT kick straight back off on the next tick.
         // Only a release-then-repush leaves.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -1992,7 +2027,7 @@ mod tests {
 
     #[test]
     fn firm_push_breaks_free_at_once_with_kick() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2019,7 +2054,7 @@ mod tests {
         // A firm push detaches with a kick from the rect edge; letting go
         // then coasts out of the hold pad on momentum (no gravity to drag
         // it back), so suppression lifts outside and nothing re-docks.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2042,7 +2077,7 @@ mod tests {
 
     #[test]
     fn suppression_lifts_after_leaving_and_redocks() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2068,7 +2103,7 @@ mod tests {
     fn element_carried_away_releases_without_kick() {
         // Page motion (scroll) moves the rect off the frozen point: the
         // dock releases, and with no stick there is no kick.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2083,7 +2118,7 @@ mod tests {
     #[test]
     fn full_stick_overpowers_magnet_and_escapes() {
         // Docked at the center of link(1) (center 150,115).
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2103,7 +2138,7 @@ mod tests {
     fn weak_stick_stays_captured() {
         // A gentle 10% push holds the dock (and never reaches the
         // quarter-stick break line either).
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2120,7 +2155,7 @@ mod tests {
 
     #[test]
     fn click_point_prefers_attached_center() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(7, 100.0, 200.0)];
         c.x = 110.0;
         c.y = 210.0;
@@ -2132,7 +2167,7 @@ mod tests {
     fn break_free_needs_quarter_stick() {
         // Below 25% deflection a dock holds; a fresh push past it detaches
         // in one tick — but only after a release re-arms the latch.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2153,7 +2188,7 @@ mod tests {
     fn sustained_hold_breaks_through_after_grace() {
         // The latch is not a lock: holding past the grace still breaks
         // free, so push-through traversal never strands on a landing.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2177,7 +2212,7 @@ mod tests {
     fn dock_kills_arrival_velocity() {
         // Collision zeroes momentum at once: the dock starts from rest, and
         // any later push-off kick is the only velocity it ever carries.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 195.0;
         c.y = 115.0;
@@ -2192,7 +2227,7 @@ mod tests {
         // LS down from a dock: the point starts at the bottom side, 50%
         // width, with an outward kick (exit placement is exact; the kick
         // integrates onward in the same tick).
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2212,7 +2247,7 @@ mod tests {
     fn break_free_diagonal_heads_to_corner() {
         // LS diagonal bottom-right: leaves toward the corner with an
         // outward kick on both axes.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2258,7 +2293,7 @@ mod tests {
 
     #[test]
     fn scrolling_releases_dock_and_holds_the_viewport_point() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2285,7 +2320,7 @@ mod tests {
 
     #[test]
     fn scrolling_never_acquires_a_fresh_dock() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(1, 100.0, 100.0)];
         c.x = 150.0;
         c.y = 115.0;
@@ -2302,7 +2337,7 @@ mod tests {
     fn click_point_free_until_docked() {
         // No well fallback: the free point clicks where it is until the
         // outline actually engages.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         let items = [link(7, 100.0, 200.0)];
         c.x = 240.0;
         c.y = 215.0;
@@ -2322,7 +2357,7 @@ mod tests {
     fn click_point_magnet_off_means_free_point() {
         // R3 flag #6: magnet-off cursor at (299,115) must not yank to the
         // search field's center 47px away.
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.magnet = false;
         let items = [link(7, 100.0, 200.0)];
         c.x = 240.0;
@@ -2333,7 +2368,7 @@ mod tests {
 
     #[test]
     fn retarget_drops_stale_attachments() {
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.attached = Some(9);
         c.retarget(&[link(1, 0.0, 0.0)]);
         assert_eq!(c.attached, None);
@@ -2398,7 +2433,7 @@ mod tests {
             link(2, 400.0, 100.0),
             link(3, 100.0, 300.0),
         ];
-        let mut c = Cursor::new();
+        let mut c = Cursor::new(DEFAULT_VIEWPORT_W, DEFAULT_VIEWPORT_H);
         c.x = 110.0;
         c.y = 115.0;
         c.snap(&items);

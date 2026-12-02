@@ -139,7 +139,6 @@ pub(crate) struct ReplayWait {
     pub engine_grace_until: Option<Instant>,
 }
 
-#[derive(Default)]
 pub struct BrowserAppState {
     /// Tabs, chrome targets, cursor, bookmarks, and per-tab page state.
     pub panel: BrowserPanel,
@@ -199,6 +198,53 @@ pub struct BrowserAppState {
     /// Initial strip offset to apply on the first post-open frame (the
     /// scrollable does not exist until the grid view is mounted).
     pub grid_scroll_pending: Option<f32>,
+}
+
+impl BrowserAppState {
+    /// Fresh browser state with a known page viewport. Live construction must
+    /// provide the real viewport; never use a guessed default.
+    pub fn new(view_w: f32, view_h: f32) -> Self {
+        Self {
+            panel: BrowserPanel::new(view_w, view_h),
+            engine: None,
+            engine_available: false,
+            engine_status: EngineStatus::default(),
+            #[cfg(feature = "cef-engine")]
+            engine_install_generation: 0,
+            #[cfg(feature = "cef-engine")]
+            engine_install_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(feature = "cef-engine")]
+            engine_install_previous: None,
+            #[cfg(feature = "cef-engine")]
+            engine_manifest: None,
+            #[cfg(feature = "cef-engine")]
+            engine_manifest_generation: 0,
+            #[cfg(feature = "cef-engine")]
+            engine_rate: None,
+            engine_info_generation: 0,
+            engine_managed: false,
+            #[cfg(feature = "cef-engine")]
+            engine_restart_required: false,
+            dpad_stepper: NavStepper::default(),
+            nav: crate::domain::navigation::NavDispatcher::new(),
+            grid_nav: crate::domain::navigation::NavDispatcher::new(),
+            grid_nav_clock: GridNavClock::default(),
+            tabs_restored: false,
+            start_in_grid: false,
+            pending_grid_move: None,
+            grid_scroll_pending: None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Default for BrowserAppState {
+    fn default() -> Self {
+        Self::new(
+            crate::browser::cursor::DEFAULT_VIEWPORT_W,
+            crate::browser::cursor::DEFAULT_VIEWPORT_H,
+        )
+    }
 }
 
 use iced::Task;

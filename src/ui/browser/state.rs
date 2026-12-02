@@ -52,7 +52,7 @@ pub struct EngineHistorySnapshot {
 /// theirs in `BrowserPanel::stored`. The panel derefs to this, so all
 /// existing live-tab call sites (`panel.session`, `panel.cursor`, …) keep
 /// working.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct BrowserTabPage {
     pub session: crate::browser::BrowserSession,
     /// Virtual cursor (engine mode only; pad-owned). The pull-model surface
@@ -93,6 +93,40 @@ pub struct BrowserTabPage {
     /// Current engine load phase. Replay settle waits for Idle after a step
     /// that may have started a navigation.
     pub activity: crate::browser::engine::EngineActivity,
+}
+
+impl BrowserTabPage {
+    /// Fresh page state with the real page viewport. Live construction must
+    /// provide the known viewport; never use a guessed default.
+    pub fn new(view_w: f32, view_h: f32) -> Self {
+        Self {
+            session: crate::browser::BrowserSession::default(),
+            cursor: CursorHandle::with_viewport(view_w, view_h),
+            focusables: Vec::new(),
+            focusables_url: None,
+            focusables_generation: 0,
+            title_generation: 0,
+            scroll_y: 0.0,
+            scroll_offset: (0.0, 0.0),
+            page_extent: (0.0, 0.0),
+            pending_focus: None,
+            last_click: None,
+            last_engine_history: None,
+            last_engine_can: None,
+            text_session_active: false,
+            activity: crate::browser::engine::EngineActivity::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Default for BrowserTabPage {
+    fn default() -> Self {
+        Self::new(
+            crate::browser::cursor::DEFAULT_VIEWPORT_W,
+            crate::browser::cursor::DEFAULT_VIEWPORT_H,
+        )
+    }
 }
 
 /// One tab. Page state and engine attachment travel with the tab identity;
@@ -218,11 +252,12 @@ impl std::ops::DerefMut for BrowserPanel {
     }
 }
 
-impl Default for BrowserPanel {
-    /// Fresh panel: one implicit boot tab (matches the worker's
-    /// `TabId::BOOT`); the next explicit tab takes id 2.
-    fn default() -> Self {
-        let page = BrowserTabPage::default();
+impl BrowserPanel {
+    /// Fresh panel with a known page viewport. Live construction must provide
+    /// the real viewport; never use a guessed default.
+    pub fn new(view_w: f32, view_h: f32) -> Self {
+        let (view_w, view_h) = (view_w.max(1.0), view_h.max(1.0));
+        let page = BrowserTabPage::new(view_w, view_h);
         Self {
             tabs: vec![BrowserTab {
                 id: crate::browser::engine::TabId::BOOT,
@@ -231,10 +266,7 @@ impl Default for BrowserPanel {
             }],
             active_tab: crate::browser::engine::TabId::BOOT,
             next_tab_id: 2,
-            page_mouse: (
-                crate::browser::cursor::VIEWPORT_W * 0.5,
-                crate::browser::cursor::VIEWPORT_H * 0.5,
-            ),
+            page_mouse: (view_w * 0.5, view_h * 0.5),
             page_mouse_active: false,
             page_mouse_down: false,
             page_mouse_modifiers: keyboard_types::Modifiers::empty(),
@@ -244,10 +276,7 @@ impl Default for BrowserPanel {
             last_shot: None,
             js_click: false,
             r3_latched: false,
-            viewport: (
-                crate::browser::cursor::VIEWPORT_W,
-                crate::browser::cursor::VIEWPORT_H,
-            ),
+            viewport: (view_w, view_h),
             debug_overlay: false,
             bookmarks: Vec::new(),
             favicons: HashMap::new(),
@@ -261,6 +290,16 @@ impl Default for BrowserPanel {
             nav_block: None,
             nav_blocks: HashMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+impl Default for BrowserPanel {
+    fn default() -> Self {
+        Self::new(
+            crate::browser::cursor::DEFAULT_VIEWPORT_W,
+            crate::browser::cursor::DEFAULT_VIEWPORT_H,
+        )
     }
 }
 
@@ -325,10 +364,9 @@ impl BrowserPanel {
     }
 
     /// Replace the active page with a fresh one that already knows the live
-    /// viewport. Prefer this over assigning `BrowserTabPage::default()`.
+    /// viewport.
     pub fn reset_live_page(&mut self) {
-        self.active_mut().page = BrowserTabPage::default();
-        self.sync_live_cursor();
+        self.active_mut().page = BrowserTabPage::new(self.viewport.0, self.viewport.1);
     }
 
     /// Find a tab by id.
@@ -504,10 +542,9 @@ impl BrowserPanel {
         if tabs.is_empty() {
             self.tabs.push(BrowserTab {
                 id: crate::browser::engine::TabId::BOOT,
-                page: BrowserTabPage::default(),
+                page: BrowserTabPage::new(self.viewport.0, self.viewport.1),
                 engine_attached: true,
             });
-            self.sync_live_cursor();
             return false;
         }
         let active = saved
@@ -519,7 +556,7 @@ impl BrowserPanel {
         for (index, tab) in tabs.iter().enumerate() {
             let title = (!tab.title.is_empty()).then(|| tab.title.clone());
             if index == active {
-                let mut page = BrowserTabPage::default();
+                let mut page = BrowserTabPage::new(self.viewport.0, self.viewport.1);
                 page.session.begin_load(tab.url.clone());
                 if title.is_some() {
                     page.session.note_title(title);
@@ -532,7 +569,7 @@ impl BrowserPanel {
             } else {
                 let id = crate::browser::engine::TabId(self.next_tab_id);
                 self.next_tab_id += 1;
-                let mut page = BrowserTabPage::default();
+                let mut page = BrowserTabPage::new(self.viewport.0, self.viewport.1);
                 page.session.note_url(tab.url.clone());
                 if title.is_some() {
                     page.session.note_title(title);
@@ -555,8 +592,7 @@ impl BrowserPanel {
         self.nav_block = None;
         let id = crate::browser::engine::TabId(self.next_tab_id);
         self.next_tab_id += 1;
-        let mut page = BrowserTabPage::default();
-        page.cursor.set_viewport(self.viewport.0, self.viewport.1);
+        let mut page = BrowserTabPage::new(self.viewport.0, self.viewport.1);
         page.session.open_surface();
         let generation = page.session.begin_load(url);
         self.tabs.push(BrowserTab {
@@ -865,6 +901,16 @@ mod tests {
             title: None,
             has_post_data: false,
         }
+    }
+
+    #[test]
+    fn wide_viewport_construction_has_no_800x600_leak() {
+        let panel = BrowserPanel::new(1734.0, 860.0);
+        assert_eq!(panel.viewport, (1734.0, 860.0));
+        assert_eq!(panel.page_mouse, (867.0, 430.0));
+        let snap = panel.cursor.snapshot();
+        assert_eq!((snap.view_w, snap.view_h), (1734.0, 860.0));
+        assert_eq!((snap.x, snap.y), (867.0, 430.0));
     }
 
     #[test]

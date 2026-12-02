@@ -1,6 +1,6 @@
 # Browser — current contract
 
-**Status:** current · **Last verified:** 2026-12-03 (`888f226`)
+**Status:** current · **Last verified:** 2026-12-03 (viewport-first browser init)
 **When to read:** changing the Browser window, CEF engine, tabs/grid,
 bookmarks, URL editing, page cursor/input, security, the system OSK, or Browser
 packaging/DLC.
@@ -115,10 +115,10 @@ Do not grow this into a general UI toolkit until a second managed app needs it.
   iced renders into a non-sRGB target and an sRGB view decoded every midtone.
   `--force-color-profile=srgb` and a white CEF background keep the buffer
   aligned. Never render the same tab id twice in one frame.
-- **Window geometry:** cursor bounds come from the live page area, never
-  `Cursor::new()` defaults. Navigation calls `reset_for_page()` (recenter, keep
-  the live viewport). Window size comes from `window::resize_events()`, not a
-  creation-time `window::size()`.
+- **Window geometry:** live browser cursor/page/panel/app-state are constructed
+  with the known page viewport; no 800x600 live default is corrected later.
+  Navigation calls `reset_for_page()` (recenter, keep the live viewport). Window
+  size comes from `window::resize_events()`, not a creation-time `window::size()`.
 - **Backdrop:** on alpha-capable backends the Browser draws a 55% black scrim
   behind the 16:9 card; on opaque backends it keeps the flat backdrop. Browser
   shares the one `ShellBackdrop` timeline with Home/Launcher.

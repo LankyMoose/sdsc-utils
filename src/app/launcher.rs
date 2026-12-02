@@ -13,7 +13,7 @@ use super::{
     is_manual_target_missing, spawn_blocking, steam_appid_from_target,
 };
 use crate::AppResult;
-use crate::browser::cursor::{JumpDir, VIEWPORT_H, VIEWPORT_W};
+use crate::browser::cursor::JumpDir;
 use crate::browser::engine::{EngineCommand, EngineEvent};
 use crate::browser::keys::RawKey;
 use crate::domain::navigation::{ActionOutcome, NavCue};
@@ -1003,11 +1003,17 @@ impl App {
         if cursor.cursor.no_dock == Some(id) {
             cursor.cursor.no_dock = None;
         }
-        cursor.cursor.x = (item.x + item.w / 2.0).clamp(0.0, VIEWPORT_W);
-        cursor.cursor.y = (item.y + item.h / 2.0).clamp(0.0, VIEWPORT_H);
+        let view_w = cursor.cursor.view_w;
+        let view_h = cursor.cursor.view_h;
+        cursor.cursor.x = (item.x + item.w / 2.0).clamp(0.0, view_w);
+        cursor.cursor.y = (item.y + item.h / 2.0).clamp(0.0, view_h);
+        let (cx, cy) = (cursor.cursor.x, cursor.cursor.y);
         cursor.cursor.last_dock = Some((item.x, item.y, item.w, item.h));
         drop(cursor);
-        crate::controller::hid::diag::diag_info(format!("ui-diag: browser autofocus dock {id}"));
+        crate::controller::hid::diag::diag_info(format!(
+            "ui-diag: browser autofocus dock {id} pos=({cx:.1},{cy:.1}) rect=({:.1},{:.1},{:.1},{:.1})",
+            item.x, item.y, item.w, item.h
+        ));
         true
     }
 
@@ -1588,6 +1594,11 @@ impl App {
             EngineEvent::A11yTree { tab: _, url, items } => {
                 let mut active_pending_focus = None;
                 let mut active_fly = false;
+                let attached_before = if is_active {
+                    Some(self.browser.panel.cursor.snapshot().attached)
+                } else {
+                    None
+                };
                 if let Some(stored) = self.browser.panel.tab_mut(tab) {
                     stored.page.focusables = items;
                     stored.page.focusables_url = Some(url);
@@ -1601,6 +1612,22 @@ impl App {
                     }
                 }
                 if is_active {
+                    let snap_after = self.browser.panel.cursor.snapshot();
+                    let attached_after = snap_after.attached;
+                    if attached_before != Some(attached_after) {
+                        let rect_after = attached_after.and_then(|id| {
+                            self.browser
+                                .panel
+                                .focusables
+                                .iter()
+                                .find(|o| o.id == id)
+                                .map(|o| (o.x, o.y, o.w, o.h))
+                        });
+                        crate::controller::hid::diag::diag_info(format!(
+                            "ui-diag: browser a11y retarget attached={attached_before:?}->{attached_after:?} pos=({:.1},{:.1}) rect={rect_after:?}",
+                            snap_after.x, snap_after.y
+                        ));
+                    }
                     if let Some(id) = active_pending_focus.filter(|_| !active_fly) {
                         if !self.try_dock_focused(id) {
                             crate::controller::hid::diag::diag_info(format!(
@@ -1673,7 +1700,16 @@ impl App {
             EngineEvent::FocusChanged { tab: _, id } => {
                 if is_active {
                     // Magnet off means never dock — drop any parked target too.
-                    if !self.browser.panel.cursor.snapshot().magnet {
+                    let snap = self.browser.panel.cursor.snapshot();
+                    crate::controller::hid::diag::diag_info(format!(
+                        "ui-diag: browser focus event id={id} attached={:?} pos=({:.1},{:.1}) magnet={} fly={}",
+                        snap.attached,
+                        snap.x,
+                        snap.y,
+                        snap.magnet,
+                        snap.fly_to.is_some()
+                    ));
+                    if !snap.magnet {
                         self.browser.panel.pending_focus = None;
                     } else if !self.try_dock_focused(id) {
                         // Not live / mid-flight / stick busy: park for the next

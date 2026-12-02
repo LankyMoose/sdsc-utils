@@ -1294,10 +1294,9 @@ impl App {
             launcher_nav_ready: false,
             launcher_state: launcher_view::State::default(),
             browser: {
-                let mut browser = browser::BrowserAppState {
-                    engine: browser_engine,
-                    ..Default::default()
-                };
+                let mut browser =
+                    browser::BrowserAppState::new(initial_page_w.max(1.0), initial_page_h.max(1.0));
+                browser.engine = browser_engine;
                 browser.dpad_stepper = NavStepper::with_profile(NavProfile::BROWSER_DPAD);
                 browser
             },
@@ -1395,16 +1394,7 @@ impl App {
             pending_emulator_commits: std::collections::HashMap::new(),
         };
 
-        // Apply the boot-time browser geometry to the panel/cursor now; the
-        // browser window may not open for a while and must be ready at the
-        // right fullscreen size when it does.
-        app.browser
-            .panel
-            .set_viewport(initial_page_w.max(1.0), initial_page_h.max(1.0));
-        // The default cursor is centered in the compile-time 800x600 box;
-        // recenter it in the real boot page area before the first Browser
-        // frame so it never appears near the top-left corner.
-        app.browser.panel.cursor.reset_for_page();
+        // Browser panel/cursor were constructed with the boot page viewport.
 
         // Disk-persisted bookmarks feed the tabs grid star and bookmark row.
         app.browser.panel.bookmarks = crate::browser::bookmarks::load();
