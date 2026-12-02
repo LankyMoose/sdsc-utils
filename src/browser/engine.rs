@@ -335,7 +335,6 @@ pub enum EngineEvent {
         phase: EngineActivity,
     },
     /// Fresh focusable set from the accessibility tree. The UI re-snaps the
-    /// Fresh focusable set from the accessibility tree. The UI re-snaps the
     /// cursor and drops stale attachments.
     A11yTree {
         tab: TabId,
@@ -343,6 +342,11 @@ pub enum EngineEvent {
         /// stale post-navigation trees from the previous document.
         url: String,
         items: Vec<crate::browser::cursor::Focusable>,
+    },
+    /// DOM poll completed but the target snapshot hash is unchanged. Bumps
+    /// replay/settle generation without replacing focusables or retargeting.
+    A11yUnchanged {
+        tab: TabId,
     },
     /// Viewport scroll offset the backend translated the current tree with
     /// (document-space bounds minus this). Emitted when it changes so the
@@ -475,7 +479,7 @@ impl EngineEvent {
             | Self::CursorChanged { tab, .. }
             | Self::LoadFinished { tab, .. } => Some(*tab),
             Self::NavigationBlocked { tab, .. } => Some(*tab),
-            Self::A11yTree { tab, .. } => Some(*tab),
+            Self::A11yTree { tab, .. } | Self::A11yUnchanged { tab } => Some(*tab),
             Self::PopupRequested { .. } | Self::TabOpened { .. } | Self::TabClosed { .. } => None,
         }
     }

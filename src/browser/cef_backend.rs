@@ -15,7 +15,7 @@
 //! context, and posts the JSON result back. The browser process parses it with
 //! serde_json.
 
-use crate::browser::cursor::{FocusKind, Focusable};
+use crate::browser::cursor::Focusable;
 use crate::browser::dom;
 use crate::browser::engine::{
     BrowserCursor, BrowserMouseButton, EngineActivity, EngineCommand, EngineEvent, EngineHandle,
@@ -758,33 +758,60 @@ cef::wrap_render_process_handler! {
             let script = CefString::from(&args.string(1)).to_string();
             let (ok, payload) = match frame.v8_context() {
                 Some(ctx) => {
-                    let code: CefString = script.as_str().into();
-                    let url: CefString = "sdsc://dom".into();
-                    let mut retval: Option<V8Value> = None;
-                    let mut exception: Option<V8Exception> = None;
-                    let ran = ctx.eval(
-                        Some(&code),
-                        Some(&url),
-                        0,
-                        Some(&mut retval),
-                        Some(&mut exception),
-                    );
-                    if ran != 0 {
-                        let value = retval
-                            .as_ref()
-                            .filter(|v| v.is_string() != 0)
-                            .map(|v| CefString::from(&v.string_value()).to_string())
-                            .unwrap_or_default();
-                        (1, value)
-                    } else {
-                        let message = exception
-                            .as_ref()
-                            .map(|e| CefString::from(&e.message()).to_string())
-                            .unwrap_or_else(|| "dom eval failed".to_string());
-                        crate::platform::app_log::warn(format!(
-                            "cef-dom: renderer eval failed: {message}"
-                        ));
-                        (0, message)
+                    let eval_once = |code: &str, url: &str| {
+                        let code: CefString = code.into();
+                        let url: CefString = url.into();
+                        let mut retval: Option<V8Value> = None;
+                        let mut exception: Option<V8Exception> = None;
+                        let ran = ctx.eval(
+                            Some(&code),
+                            Some(&url),
+                            0,
+                            Some(&mut retval),
+                            Some(&mut exception),
+                        );
+                        if ran != 0 {
+                            let value = retval
+                                .as_ref()
+                                .filter(|v| v.is_string() != 0)
+                                .map(|v| CefString::from(&v.string_value()).to_string())
+                                .unwrap_or_default();
+                            Ok(value)
+                        } else {
+                            let message = exception
+                                .as_ref()
+                                .map(|e| CefString::from(&e.message()).to_string())
+                                .unwrap_or_else(|| "dom eval failed".to_string());
+                            Err(message)
+                        }
+                    };
+
+                    match eval_once(&script, "sdsc://dom") {
+                        Ok(value) => (1, value),
+                        Err(_message)
+                            if script.starts_with("window.__sdsc_dom_query(") =>
+                        {
+                            // Context install can race the first poll after
+                            // navigation. Install the compiled-in function and
+                            // retry once instead of sending the full body every
+                            // poll.
+                            let _ = eval_once(dom::dom_query_install_js(), "sdsc://dom-install");
+                            match eval_once(&script, "sdsc://dom") {
+                                Ok(value) => (1, value),
+                                Err(retry_message) => {
+                                    crate::platform::app_log::warn(format!(
+                                        "cef-dom: renderer eval failed after install: {retry_message}"
+                                    ));
+                                    (0, retry_message)
+                                }
+                            }
+                        }
+                        Err(message) => {
+                            crate::platform::app_log::warn(format!(
+                                "cef-dom: renderer eval failed: {message}"
+                            ));
+                            (0, message)
+                        }
                     }
                 }
                 None => {
@@ -803,6 +830,21 @@ cef::wrap_render_process_handler! {
             }
             frame.send_process_message(ProcessId::BROWSER, Some(&mut reply));
             1
+        }
+
+        fn on_context_created(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _context: Option<&mut V8Context>,
+        ) {
+            let Some(frame) = frame else { return };
+            if frame.is_main() == 0 {
+                return;
+            }
+            let code: CefString = dom::dom_query_install_js().into();
+            let url: CefString = "sdsc://dom-install".into();
+            frame.execute_java_script(Some(&code), Some(&url), 0);
         }
     }
 }
@@ -1786,10 +1828,14 @@ cef::wrap_client! {
 /// Parse the `dom_query_js` JSON and publish cursor targets + scroll truth.
 fn handle_dom_json(ctx: &TabContext, json: &str) {
     let hash = fnv1a(json.as_bytes());
-    if *ctx.last_dom_hash.lock().unwrap_or_else(|e| e.into_inner()) == hash {
+    let mut last_hash = ctx.last_dom_hash.lock().unwrap_or_else(|e| e.into_inner());
+    if *last_hash == hash {
+        drop(last_hash);
+        ctx.handle.emit(EngineEvent::A11yUnchanged { tab: ctx.tab });
         return;
     }
-    *ctx.last_dom_hash.lock().unwrap_or_else(|e| e.into_inner()) = hash;
+    *last_hash = hash;
+    drop(last_hash);
 
     let Ok(root) = serde_json::from_str::<serde_json::Value>(json) else {
         return;
@@ -1835,7 +1881,7 @@ fn handle_dom_json(ctx: &TabContext, json: &str) {
                 y,
                 w,
                 h,
-                kind: dom_kind(tag, role, typ),
+                kind: dom::dom_kind(tag, role, typ),
                 url,
             });
         }
@@ -1886,36 +1932,6 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |acc, b| {
         acc.wrapping_mul(0x0000_0100_0000_01b3) ^ u64::from(*b)
     })
-}
-
-fn dom_kind(tag: &str, role: &str, typ: &str) -> FocusKind {
-    match role {
-        "link" | "doc-backlink" => return FocusKind::Link,
-        "button"
-        | "menuitem"
-        | "tab"
-        | "switch"
-        | "checkbox"
-        | "radio"
-        | "menuitemcheckbox"
-        | "menuitemradio"
-        | "menu-listbox-option"
-        | "option" => return FocusKind::Button,
-        "textbox" | "searchbox" | "combobox" => return FocusKind::Field,
-        _ => {}
-    }
-    match tag {
-        "a" => FocusKind::Link,
-        "button" => FocusKind::Button,
-        "textarea" | "select" => FocusKind::Field,
-        "input" => match typ {
-            "checkbox" | "radio" | "submit" | "button" | "reset" | "image" | "color" | "range" => {
-                FocusKind::Button
-            }
-            _ => FocusKind::Field,
-        },
-        _ => FocusKind::Other,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2752,7 +2768,7 @@ impl Worker {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let center = (center.0 > 0.0 || center.1 > 0.0).then_some(center);
-        let js = dom::dom_query_js(center, entry.dom_epoch);
+        let js = dom::dom_query_call_js(center, entry.dom_epoch);
         let Some(mut msg) = process_message_create(Some(&DOM_QUERY_MSG.into())) else {
             return;
         };

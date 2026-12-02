@@ -1615,6 +1615,12 @@ impl App {
                     }
                 }
             }
+            EngineEvent::A11yUnchanged { tab } => {
+                if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    stored.page.focusables_generation =
+                        stored.page.focusables_generation.wrapping_add(1);
+                }
+            }
             EngineEvent::ScrollOffset { tab, x, y } => {
                 let active_tab = self.browser.panel.active_tab.0;
                 if let Some(stored) = self.browser.panel.tab_mut(tab) {
