@@ -186,6 +186,9 @@ pub struct BrowserPanel {
     pub page_mouse: (f32, f32),
     /// Physical mouse is the active pointer (pad ring hides, OS cursor shows).
     pub page_mouse_active: bool,
+    /// Ignore one remount on_move after grid close so OS pointer doesn't steal
+    /// the restored gamepad cursor hover.
+    pub suppress_page_pointer_takeover: bool,
     /// Left page button currently held (drag selection).
     pub page_mouse_down: bool,
     /// Keyboard modifiers for page mouse/drag events.
@@ -268,6 +271,7 @@ impl BrowserPanel {
             next_tab_id: 2,
             page_mouse: (view_w * 0.5, view_h * 0.5),
             page_mouse_active: false,
+            suppress_page_pointer_takeover: false,
             page_mouse_down: false,
             page_mouse_modifiers: keyboard_types::Modifiers::empty(),
             page_last_click: None,

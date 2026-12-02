@@ -2484,6 +2484,9 @@ impl App {
                     if Some(id) == self.browser_window && self.browser_visible {
                         // Any real pointer activity on the Browser window wins
                         // over the pad ring, including header hovers.
+                        crate::controller::hid::diag::diag_info(
+                            "ui-diag: browser ShellCursorActivity -> page_mouse_active=true",
+                        );
                         self.browser.panel.page_mouse_active = true;
                     }
                     return close;

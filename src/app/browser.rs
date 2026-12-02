@@ -811,7 +811,7 @@ impl super::App {
                 // Circle closed the Browser: there may be no window left to
                 // present. Finish this step immediately.
             }
-            "mouse.drag" | "mouse.wheel" => {
+            "mouse.move" | "mouse.drag" | "mouse.wheel" => {
                 wait.needs_redraw = true;
                 // Selection/scroll changes must reach the page paint before
                 // the next synthetic input reads the new viewport state.
@@ -1450,6 +1450,16 @@ impl super::App {
                 close
             }
             #[cfg(debug_assertions)]
+            "mouse.move" => {
+                if self.osk.state.open {
+                    return self.close_osk("mouse");
+                }
+                if let Some((x, y)) = replay_point(&step.params) {
+                    self.inject_browser_move(x, y);
+                }
+                Task::none()
+            }
+            #[cfg(debug_assertions)]
             "mouse.click" => {
                 if self.osk.state.open {
                     // Real mouse input dismisses the controller-only OSK; the
@@ -2053,6 +2063,15 @@ impl super::App {
         if self.browser.panel.grid.is_grid() {
             return Task::none();
         }
+        let snap = self.browser.panel.cursor.snapshot();
+        crate::controller::hid::diag::diag_info(format!(
+            "ui-diag: grid.open.begin tab={} pos=({:.1},{:.1}) page_mouse_active={} attached={:?}",
+            self.browser.panel.active_tab.0,
+            snap.x,
+            snap.y,
+            self.browser.panel.page_mouse_active,
+            snap.attached,
+        ));
         let close_osk = if self.osk.state.open {
             self.close_osk("tabs")
         } else {
@@ -2182,7 +2201,22 @@ impl super::App {
             .field("reduced_motion", true)
             .emit();
             if let Some(id) = pending {
+                if !self.browser.panel.page_mouse_active {
+                    self.browser.panel.suppress_page_pointer_takeover = true;
+                }
                 return GridCloseOutcome::Started(self.activate_browser_tab(id));
+            }
+            let snap = self.browser.panel.cursor.snapshot();
+            crate::controller::hid::diag::diag_info(format!(
+                "ui-diag: grid.close.reduced.same_tab tab={} pos=({:.1},{:.1}) page_mouse_active={} attached={:?}",
+                self.browser.panel.active_tab.0,
+                snap.x,
+                snap.y,
+                self.browser.panel.page_mouse_active,
+                snap.attached,
+            ));
+            if !self.browser.panel.page_mouse_active {
+                self.browser.panel.suppress_page_pointer_takeover = true;
             }
             self.sync_live_mouse();
             return GridCloseOutcome::Started(self.invalidate_browser_window());
@@ -2291,6 +2325,18 @@ impl super::App {
                 self.browser.grid_nav.reset();
                 self.browser.pending_grid_move = None;
                 self.browser.grid_scroll_pending = None;
+                let snap = self.browser.panel.cursor.snapshot();
+                crate::controller::hid::diag::diag_info(format!(
+                    "ui-diag: grid.leave.finish tab={} pos=({:.1},{:.1}) page_mouse_active={} attached={:?}",
+                    self.browser.panel.active_tab.0,
+                    snap.x,
+                    snap.y,
+                    self.browser.panel.page_mouse_active,
+                    snap.attached,
+                ));
+                if !self.browser.panel.page_mouse_active {
+                    self.browser.panel.suppress_page_pointer_takeover = true;
+                }
                 self.sync_live_mouse();
                 self.invalidate_browser_window()
             }
@@ -2834,6 +2880,7 @@ impl super::App {
         if crate::platform::debug_quiet::input_dropped() {
             return Task::none();
         }
+        self.browser.panel.suppress_page_pointer_takeover = false;
         let (x, y) = self.browser.panel.page_mouse;
         self.inject_browser_press(x, y, "mouse");
         Task::none()
@@ -2846,6 +2893,7 @@ impl super::App {
         if crate::platform::debug_quiet::input_dropped() {
             return Task::none();
         }
+        self.browser.panel.suppress_page_pointer_takeover = false;
         let (x, y) = self.browser.panel.page_mouse;
         self.inject_browser_release(x, y, "mouse");
         Task::none()
@@ -2858,7 +2906,21 @@ impl super::App {
         if crate::platform::debug_quiet::input_dropped() {
             return Task::none();
         }
+        // The page mouse_area unmounts while the tabs grid covers it; clearing
+        // CEF hover there would lose :hover state that should persist across
+        // the round-trip (gamepad cursor is still the authoritative source).
+        if self.browser.panel.grid.is_grid() || self.browser.panel.grid.animating() {
+            crate::controller::hid::diag::diag_info(
+                "ui-diag: browser page pointer left ignored (grid covering page)",
+            );
+            return Task::none();
+        }
         let (x, y) = self.browser.panel.page_mouse;
+        crate::controller::hid::diag::diag_info(format!(
+            "ui-diag: browser page pointer left -> MouseLeave at ({x:.1},{y:.1}) page_mouse_active={} grid={}",
+            self.browser.panel.page_mouse_active,
+            self.browser.panel.grid.is_grid(),
+        ));
         self.inject_browser_pointer_left(x, y, "mouse");
         Task::none()
     }
@@ -2873,6 +2935,7 @@ impl super::App {
         if crate::platform::debug_quiet::input_dropped() {
             return Task::none();
         }
+        self.browser.panel.suppress_page_pointer_takeover = false;
         let (x, y) = self.browser.panel.page_mouse;
         self.inject_browser_wheel(x, y, dx, dy, "mouse");
         Task::none()
@@ -2912,6 +2975,19 @@ impl super::App {
     /// Shared page-pointer move path for hardware and replay injection.
     fn inject_browser_move(&mut self, x: f32, y: f32) {
         let (x, y) = self.clamp_page_mouse(x, y);
+        // Grid close remounts the page mouse_area; iced replays on_move for the
+        // OS pointer. Consume that one spurious event so it doesn't steal the
+        // restored gamepad cursor hover.
+        if self.browser.panel.suppress_page_pointer_takeover
+            && !self.browser.panel.page_mouse_active
+        {
+            self.browser.panel.page_mouse = (x, y);
+            self.browser.panel.suppress_page_pointer_takeover = false;
+            crate::controller::hid::diag::diag_info(format!(
+                "ui-diag: browser remount pointer move suppressed at ({x:.1},{y:.1})"
+            ));
+            return;
+        }
         self.browser.panel.page_mouse_active = true;
         if let Some(engine) = &self.browser.engine {
             engine.send(EngineCommand::MouseMove {
@@ -3072,6 +3148,16 @@ impl super::App {
     /// Window focus loss: finish a drag and drop keyboard modifiers so a
     /// later page move cannot inherit a stale Shift/Ctrl state.
     pub(crate) fn browser_pointer_focus_lost(&mut self) {
+        let snap = self.browser.panel.cursor.snapshot();
+        crate::controller::hid::diag::diag_info(format!(
+            "ui-diag: browser_pointer_focus_lost pos=({:.1},{:.1}) page_mouse=({:.1},{:.1}) page_mouse_active={} attached={:?}",
+            snap.x,
+            snap.y,
+            self.browser.panel.page_mouse.0,
+            self.browser.panel.page_mouse.1,
+            self.browser.panel.page_mouse_active,
+            snap.attached,
+        ));
         self.browser.panel.page_mouse_modifiers = keyboard_types::Modifiers::empty();
         let (x, y) = self.browser.panel.page_mouse;
         self.inject_browser_pointer_left(x, y, "unfocus");
@@ -3343,6 +3429,11 @@ impl super::App {
             .any(|reading| !crate::domain::pad::sample_nav_resting(&reading.sample))
         {
             // Real pad input takes pointer ownership back from the mouse.
+            if self.browser.panel.page_mouse_active {
+                crate::controller::hid::diag::diag_info(
+                    "ui-diag: browser pad input -> page_mouse_active=false",
+                );
+            }
             self.browser.panel.page_mouse_active = false;
         }
         // PS is global: while Browser owns the pad it dismisses the screen

@@ -683,6 +683,16 @@ impl App {
         // y=0 and has no use for negative points.
         let cursor = self.browser.panel.cursor.snapshot();
         let (qx, qy) = (cursor.x as i32, cursor.y.max(0.0) as i32);
+        crate::controller::hid::diag::diag_info(format!(
+            "ui-diag: sync_live_mouse tab={} pos=({:.1},{:.1}) q=({},{}) page_mouse_active={} attached={:?}",
+            tab.0,
+            cursor.x,
+            cursor.y,
+            qx,
+            qy,
+            self.browser.panel.page_mouse_active,
+            cursor.attached,
+        ));
         self.browser.panel.cursor.mark_mouse_sent((qx, qy));
         if let Some(engine) = &self.browser.engine {
             engine.send(EngineCommand::MouseMove {
