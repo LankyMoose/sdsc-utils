@@ -1,0 +1,14 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Inner overflow hidden clip</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: visible; }
+  .wrapper { position: relative; width: 200px; height: 100px; overflow: hidden; border: 1px solid #000; }
+  .outside { position: absolute; left: 10px; top: 120px; }
+  .inside { position: absolute; left: 10px; top: 10px; }
+</style></head>
+<body>
+  <div class="wrapper">
+    <a class="inside" href="#inside">Inside</a>
+    <a class="outside" href="#outside">Outside hidden</a>
+  </div>
+</body></html>

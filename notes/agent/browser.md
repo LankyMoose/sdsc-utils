@@ -1,6 +1,6 @@
 # Browser — current contract
 
-**Status:** current · **Last verified:** 2026-11-30 (`ea74ac7`)
+**Status:** current · **Last verified:** 2026-12-02 (`8b8ee34`)
 **When to read:** changing the Browser window, CEF engine, tabs/grid,
 bookmarks, URL editing, page cursor/input, security, the system OSK, or Browser
 packaging/DLC.
@@ -10,7 +10,8 @@ packaging/DLC.
 [cef-api.md](../reference/cef-api.md)
 **Open work:** [browser-frame-shell-reveal.md](../work/browser-frame-shell-reveal.md),
 [browser-home-pivot.md](../work/browser-home-pivot.md),
-[browser-security-phase3.md](../work/browser-security-phase3.md)
+[browser-security-phase3.md](../work/browser-security-phase3.md),
+[browser-youtube-snap-clip.md](../work/browser-youtube-snap-clip.md)
 
 ## Decision: in-process CEF OSR
 

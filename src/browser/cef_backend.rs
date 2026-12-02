@@ -272,6 +272,12 @@ fn initialize_cef(dir: &std::path::Path) -> bool {
     settings.user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
             AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
         .into();
+    #[cfg(debug_assertions)]
+    if let Ok(port) = std::env::var("SDSC_CEF_DEBUG_PORT") {
+        let port: i32 = port.parse().unwrap_or(0);
+        settings.remote_debugging_port = port;
+        crate::platform::app_log::info(format!("cef: remote debugging port {port}"));
+    }
     let args = cef::args::Args::new();
     let mut app = build_app();
     let ok = initialize(

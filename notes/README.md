@@ -43,6 +43,7 @@ task spans subsystems, read each matching contract.
 |---|---|
 | [browser-frame-shell-reveal.md](work/browser-frame-shell-reveal.md) | Partially landed: BF-1 + reveal gate; remaining Windows compositor/pixel proof. |
 | [browser-home-pivot.md](work/browser-home-pivot.md) | In progress: Store/optional-package DLC and packaging. |
+| [browser-youtube-snap-clip.md](work/browser-youtube-snap-clip.md) | Open, fix decided: YouTube root-scroller clip drops all snap targets; CDP probe plan. |
 | [browser-security-phase3.md](work/browser-security-phase3.md) | Deferred: cosmetic filtering, list updates, decision UI, safe browsing. |
 | [hot-enumeration-freeze.md](work/hot-enumeration-freeze.md) | Mitigated/latent: second-pad discovery while input is hot. |
 | [ui-refresh.md](work/ui-refresh.md) | In progress: remaining popup/Settings/toast restyle phases. |

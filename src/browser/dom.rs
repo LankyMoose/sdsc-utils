@@ -136,6 +136,9 @@ const DOM_QUERY_BODY: &str = r###"(function(){
   // Intersect a box with every clipping ancestor (overflow != visible).
   // Returns the visible part, or null when clipped away entirely.
   // display:contents ancestors have no box and cannot clip: skipped.
+  // html/body are the root scroller: their overflow can propagate to the
+  // viewport while the element box itself is 0-height (YouTube). Clip
+  // against the viewport, never the element's own client rect.
   function clipRect(el, r) {
     var x0 = r.x, y0 = r.y, x1 = r.x + r.width, y1 = r.y + r.height;
     var n = el.parentElement, depth = 0;
@@ -146,25 +149,30 @@ const DOM_QUERY_BODY: &str = r###"(function(){
       var clipY = (s.oy === 'hidden' || s.oy === 'scroll' || s.oy === 'auto' || s.oy === 'clip');
       if ((clipX || clipY) && s.d !== 'contents') {
         var br = null;
-        try {
-          var rs = n.getClientRects();
-          if (rs.length) {
-            var bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
-            for (var j = 0; j < rs.length; j++) {
-              var q = rs[j];
-              var qx0 = Math.min(q.x, q.x + q.width), qx1 = Math.max(q.x, q.x + q.width);
-              var qy0 = Math.min(q.y, q.y + q.height), qy1 = Math.max(q.y, q.y + q.height);
-              if (qx0 < bx0) bx0 = qx0;
-              if (qy0 < by0) by0 = qy0;
-              if (qx1 > bx1) bx1 = qx1;
-              if (qy1 > by1) by1 = qy1;
+        var isRoot = (n === document.documentElement || n === document.body);
+        if (isRoot) {
+          br = {x: 0, y: 0, width: vw, height: vh};
+        } else {
+          try {
+            var rs = n.getClientRects();
+            if (rs.length) {
+              var bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+              for (var j = 0; j < rs.length; j++) {
+                var q = rs[j];
+                var qx0 = Math.min(q.x, q.x + q.width), qx1 = Math.max(q.x, q.x + q.width);
+                var qy0 = Math.min(q.y, q.y + q.height), qy1 = Math.max(q.y, q.y + q.height);
+                if (qx0 < bx0) bx0 = qx0;
+                if (qy0 < by0) by0 = qy0;
+                if (qx1 > bx1) bx1 = qx1;
+                if (qy1 > by1) by1 = qy1;
+              }
+              // Zero-area ancestors still clip: a collapsed pane (`height:0`
+              // or `width:0` + overflow:hidden) must intersect to nothing,
+              // not be skipped as if it had no box.
+              if (bx1 >= bx0 && by1 >= by0) br = {x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0};
             }
-            // Zero-area ancestors still clip: a collapsed pane (`height:0`
-            // or `width:0` + overflow:hidden) must intersect to nothing,
-            // not be skipped as if it had no box.
-            if (bx1 >= bx0 && by1 >= by0) br = {x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0};
-          }
-        } catch (e) {}
+          } catch (e) {}
+        }
         if (br) {
           if (clipX) { if (br.x > x0) x0 = br.x; if (br.x + br.width < x1) x1 = br.x + br.width; }
           if (clipY) { if (br.y > y0) y0 = br.y; if (br.y + br.height < y1) y1 = br.y + br.height; }
@@ -540,5 +548,19 @@ mod tests {
         // not be skipped as a missing box.
         assert!(js.contains("if (bx1 >= bx0 && by1 >= by0) br ="));
         assert!(!js.contains("if (bx1 > bx0 && by1 > by0) br ="));
+    }
+
+    #[test]
+    fn clip_walk_treats_html_body_as_viewport_scroller() {
+        let js = dom_query_js(None, 0);
+        // YouTube: html{overflow:visible} body{height:0;overflow-y:auto} makes
+        // body the root scroller whose overflow propagates to the viewport.
+        // Clipping against body's 0-height client rect drops every target.
+        assert!(
+            js.contains("var isRoot = (n === document.documentElement || n === document.body);")
+        );
+        assert!(js.contains("br = {x: 0, y: 0, width: vw, height: vh};"));
+        // Inner overflow clipping must still use the element's own client rect.
+        assert!(js.contains("var rs = n.getClientRects();"));
     }
 }
