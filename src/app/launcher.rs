@@ -1496,10 +1496,7 @@ impl App {
             _ => {}
         }
         let tab = event.tab().expect("tab-carrying event checked above");
-        if tab != self.browser.panel.active_tab {
-            self.route_background_event(tab, event);
-            return Task::none();
-        }
+        let is_active = tab == self.browser.panel.active_tab;
         match event {
             EngineEvent::FrameSlot { .. }
             | EngineEvent::TabOpened { .. }
@@ -1508,7 +1505,7 @@ impl App {
             | EngineEvent::FaviconChanged { .. }
             | EngineEvent::NavigationBlocked { .. } => {}
             EngineEvent::Frame(frame) => {
-                if !self.browser.panel.session.is_open() {
+                if !is_active || !self.browser.panel.session.is_open() {
                     return Task::none();
                 }
                 #[cfg(debug_assertions)]
@@ -1527,137 +1524,175 @@ impl App {
                 tab: _,
                 generation: _,
             } => {
-                if !frame_ready_should_wake(
-                    self.browser.panel.active_tab,
-                    tab,
-                    self.browser.panel.session.is_open(),
-                ) {
+                if !is_active
+                    || !frame_ready_should_wake(
+                        self.browser.panel.active_tab,
+                        tab,
+                        self.browser.panel.session.is_open(),
+                    )
+                {
                     return Task::none();
                 }
                 // Lightweight wake only: the shader uploads the slot's newer
                 // generation on this redraw; no pixels crossed the channel.
                 return self.invalidate_browser_window();
             }
+            EngineEvent::CursorChanged { cursor, .. } => {
+                if is_active {
+                    self.browser.panel.page_cursor = cursor;
+                }
+            }
+            EngineEvent::HistoryJumpFailed { tab, index, reason } => {
+                if is_active {
+                    self.on_history_jump_failed(tab, index, reason);
+                }
+            }
             EngineEvent::TitleChanged { tab: _, title } => {
-                self.browser.panel.title_generation =
-                    self.browser.panel.title_generation.wrapping_add(1);
-                self.browser.panel.session.note_title(title);
-                // The boot tab loads before the Browser window opens; writing
-                // the strip now would replace the saved multi-tab file with
-                // this one boot tab before the first restore reads it.
-                if self.browser.tabs_restored {
+                let mut page_changed = false;
+                if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    stored.page.title_generation = stored.page.title_generation.wrapping_add(1);
+                    stored.page.session.note_title(title);
+                    page_changed = true;
+                }
+                if page_changed && self.browser.tabs_restored {
                     self.browser.panel.save_tabs();
                 }
             }
             EngineEvent::UrlChanged { tab, url } => {
-                let flow = self
-                    .pending_browser_trace
-                    .as_ref()
-                    .map(|pending| pending.action.flow());
-                let previous = crate::platform::trace::current_flow();
-                if let Some(flow) = flow {
-                    crate::platform::trace::set_current_flow(Some(flow));
+                let mut page_changed = false;
+                let trace_prev = is_active.then(|| {
+                    let flow = self
+                        .pending_browser_trace
+                        .as_ref()
+                        .map(|pending| pending.action.flow());
+                    let previous = crate::platform::trace::current_flow();
+                    if let Some(flow) = flow {
+                        crate::platform::trace::set_current_flow(Some(flow));
+                    }
+                    previous
+                });
+                if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    stored.page.session.note_url(url);
+                    page_changed = true;
                 }
-                self.browser.panel.session.note_url(url);
-                crate::platform::trace::set_current_flow(previous);
-                if self.browser.tabs_restored {
+                if let Some(previous) = trace_prev {
+                    crate::platform::trace::set_current_flow(previous);
+                }
+                if page_changed && self.browser.tabs_restored {
                     self.browser.panel.save_tabs();
                 }
-                self.settle_history_travel_on_url(tab);
+                if is_active {
+                    self.settle_history_travel_on_url(tab);
+                }
             }
             EngineEvent::A11yTree { tab: _, url, items } => {
-                self.browser.panel.focusables = items;
-                self.browser.panel.focusables_url = Some(url);
-                self.browser.panel.focusables_generation =
-                    self.browser.panel.focusables_generation.wrapping_add(1);
-                let targets = self.browser.panel.focusables.clone();
-                self.browser.panel.cursor.retarget(&targets);
-                // Parked page-focus target: dock when it resolves live; drop
-                // after one tree if it never does (culled targets never
-                // dock). A mid-flight jump keeps the target parked.
-                if self.browser.panel.pending_focus.is_some()
-                    && self.browser.panel.cursor.snapshot().fly_to.is_none()
-                {
-                    let id = self
-                        .browser
-                        .panel
-                        .pending_focus
-                        .take()
-                        .expect("pending focus checked");
-                    if !self.try_dock_focused(id) {
-                        crate::controller::hid::diag::diag_info(format!(
-                            "ui-diag: browser focus dropped {id}"
-                        ));
+                let mut active_pending_focus = None;
+                let mut active_fly = false;
+                if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    stored.page.focusables = items;
+                    stored.page.focusables_url = Some(url);
+                    stored.page.focusables_generation =
+                        stored.page.focusables_generation.wrapping_add(1);
+                    let targets = stored.page.focusables.clone();
+                    stored.page.cursor.retarget(&targets);
+                    if is_active {
+                        active_pending_focus = stored.page.pending_focus.take();
+                        active_fly = stored.page.cursor.snapshot().fly_to.is_some();
+                    }
+                }
+                if is_active {
+                    if let Some(id) = active_pending_focus.filter(|_| !active_fly) {
+                        if !self.try_dock_focused(id) {
+                            crate::controller::hid::diag::diag_info(format!(
+                                "ui-diag: browser focus dropped {id}"
+                            ));
+                        }
+                    } else if let Some(id) = active_pending_focus {
+                        // Mid-flight: put it back for the next tree.
+                        if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                            stored.page.pending_focus = Some(id);
+                        }
                     }
                 }
             }
             EngineEvent::ScrollOffset { tab, x, y } => {
-                let before = self.browser.panel.scroll_offset;
-                if before != (x, y) {
-                    crate::controller::hid::diag::diag_info(format!(
-                        "ui-diag: scroll tab{} ({:.0},{:.0}) -> ({:.0},{:.0}) active={}",
-                        tab.0, before.0, before.1, x, y, self.browser.panel.active_tab.0
-                    ));
+                let active_tab = self.browser.panel.active_tab.0;
+                if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    let before = stored.page.scroll_offset;
+                    if before != (x, y) {
+                        crate::controller::hid::diag::diag_info(format!(
+                            "ui-diag: scroll tab{} ({:.0},{:.0}) -> ({:.0},{:.0}) active={}",
+                            tab.0, before.0, before.1, x, y, active_tab
+                        ));
+                    }
+                    stored.page.scroll_offset = (x, y);
                 }
-                self.browser.panel.scroll_offset = (x, y);
             }
             EngineEvent::ScrollExtent { extent, .. } => {
-                self.browser.panel.page_extent = extent;
+                if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    stored.page.page_extent = extent;
+                }
             }
             EngineEvent::ActivityChanged { phase, .. } => {
-                self.browser.panel.activity = phase;
+                if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    stored.page.activity = phase;
+                }
             }
             EngineEvent::HistoryCapability {
                 tab: _,
                 can_back,
                 can_forward,
             } => {
-                self.browser.panel.last_engine_can = Some((can_back, can_forward));
+                if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    stored.page.last_engine_can = Some((can_back, can_forward));
+                }
             }
             EngineEvent::HistoryChanged {
                 tab,
                 entries,
                 current,
             } => {
-                self.browser.panel.last_engine_history =
-                    Some(crate::ui::browser::state::EngineHistorySnapshot {
-                        current,
-                        entries: entries.clone(),
-                    });
-                self.browser
-                    .panel
-                    .session
-                    .apply_engine_history(&entries, current);
-                self.advance_history_travel(tab);
-            }
-            EngineEvent::HistoryJumpFailed { tab, index, reason } => {
-                self.on_history_jump_failed(tab, index, reason);
-            }
-            EngineEvent::CursorChanged { cursor, .. } => {
-                self.browser.panel.page_cursor = cursor;
+                if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    stored.page.last_engine_history =
+                        Some(crate::ui::browser::state::EngineHistorySnapshot {
+                            current,
+                            entries: entries.clone(),
+                        });
+                    stored.page.session.apply_engine_history(&entries, current);
+                }
+                if is_active {
+                    self.advance_history_travel(tab);
+                }
             }
             EngineEvent::FocusChanged { tab: _, id } => {
-                // Magnet off means never dock — drop any parked target too.
-                if !self.browser.panel.cursor.snapshot().magnet {
-                    self.browser.panel.pending_focus = None;
-                } else if !self.try_dock_focused(id) {
-                    // Not live / mid-flight / stick busy: park for the next
-                    // tree (one shot). Logged: a park with no later dock is
-                    // the missed-autofocus signature.
-                    crate::controller::hid::diag::diag_info(format!(
-                        "ui-diag: browser focus parked {id}"
-                    ));
-                    self.browser.panel.pending_focus = Some(id);
-                } else {
-                    self.browser.panel.pending_focus = None;
+                if is_active {
+                    // Magnet off means never dock — drop any parked target too.
+                    if !self.browser.panel.cursor.snapshot().magnet {
+                        self.browser.panel.pending_focus = None;
+                    } else if !self.try_dock_focused(id) {
+                        // Not live / mid-flight / stick busy: park for the next
+                        // tree (one shot). Logged: a park with no later dock is
+                        // the missed-autofocus signature.
+                        crate::controller::hid::diag::diag_info(format!(
+                            "ui-diag: browser focus parked {id}"
+                        ));
+                        self.browser.panel.pending_focus = Some(id);
+                    } else {
+                        self.browser.panel.pending_focus = None;
+                    }
+                } else if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    // Docked when foregrounded (if still live then).
+                    stored.page.pending_focus = Some(id);
                 }
             }
             EngineEvent::EditableFocusChanged { tab: _, editable } => {
-                self.browser.panel.text_session_active = editable;
-                // The page text session ended: close the system keyboard. A
-                // focus/autofocus event never opens it (Cross is the only
-                // opener).
-                if !editable {
+                if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    stored.page.text_session_active = editable;
+                }
+                if is_active && !editable {
+                    // The page text session ended: close the system keyboard. A
+                    // focus/autofocus event never opens it (Cross is the only
+                    // opener).
                     return self
                         .close_osk_if_target(crate::ui::osk::OskTarget::BrowserPage, "page_blur");
                 }
@@ -1667,118 +1702,28 @@ impl App {
                 generation,
                 result,
             } => {
-                let loaded = match result {
-                    Ok(()) => self.browser.panel.session.mark_loaded(generation),
-                    Err(err) => self.browser.panel.session.apply_failed(generation, err),
-                };
-                if loaded {
-                    self.settle_history_travel_on_load(tab);
+                let mut loaded = false;
+                if let Some(stored) = self.browser.panel.tab_mut(tab) {
+                    loaded = match result {
+                        Ok(()) => stored.page.session.mark_loaded(generation),
+                        Err(err) => stored.page.session.apply_failed(generation, err),
+                    };
                 }
-                let settle = self.pending_browser_trace.as_ref().is_some_and(|pending| {
-                    pending.kind == crate::app::browser::BrowserTraceKind::Navigate
-                        && pending.generation == Some(generation)
-                });
-                if settle {
-                    self.settle_browser_action_trace("load_finished");
+                if is_active {
+                    if loaded {
+                        self.settle_history_travel_on_load(tab);
+                    }
+                    let settle = self.pending_browser_trace.as_ref().is_some_and(|pending| {
+                        pending.kind == crate::app::browser::BrowserTraceKind::Navigate
+                            && pending.generation == Some(generation)
+                    });
+                    if settle {
+                        self.settle_browser_action_trace("load_finished");
+                    }
                 }
             }
         }
         Task::none()
-    }
-
-    /// Background-tab event: same per-tab state updates as the live path,
-    /// but never touches the live page UI. Keeps stored grid cards coherent.
-    fn route_background_event(&mut self, tab: crate::browser::engine::TabId, event: EngineEvent) {
-        // URL/title changes persist the page; the borrow ends before the
-        // save (which reborrows the panel).
-        let mut page_changed = false;
-        {
-            let Some(stored) = self.browser.panel.tab_mut(tab) else {
-                return;
-            };
-            match event {
-                EngineEvent::TitleChanged { title, .. } => {
-                    stored.page.title_generation = stored.page.title_generation.wrapping_add(1);
-                    stored.page.session.note_title(title);
-                    page_changed = true;
-                }
-                EngineEvent::UrlChanged { url, .. } => {
-                    stored.page.session.note_url(url);
-                    page_changed = true;
-                }
-                EngineEvent::FaviconChanged { .. } => {}
-                EngineEvent::A11yTree { url, items, .. } => {
-                    stored.page.focusables = items;
-                    stored.page.focusables_url = Some(url);
-                    stored.page.focusables_generation =
-                        stored.page.focusables_generation.wrapping_add(1);
-                    let all = stored.page.focusables.clone();
-                    stored.page.cursor.retarget(&all);
-                }
-                EngineEvent::ScrollOffset { tab, x, y } => {
-                    let before = stored.page.scroll_offset;
-                    if before != (x, y) {
-                        crate::controller::hid::diag::diag_info(format!(
-                            "ui-diag: bg scroll tab{} ({:.0},{:.0}) -> ({:.0},{:.0})",
-                            tab.0, before.0, before.1, x, y
-                        ));
-                    }
-                    stored.page.scroll_offset = (x, y);
-                }
-                EngineEvent::ScrollExtent { extent, .. } => {
-                    stored.page.page_extent = extent;
-                }
-                EngineEvent::ActivityChanged { phase, .. } => {
-                    stored.page.activity = phase;
-                }
-                EngineEvent::HistoryCapability {
-                    can_back,
-                    can_forward,
-                    ..
-                } => {
-                    stored.page.last_engine_can = Some((can_back, can_forward));
-                }
-                EngineEvent::HistoryChanged {
-                    entries, current, ..
-                } => {
-                    stored.page.last_engine_history =
-                        Some(crate::ui::browser::state::EngineHistorySnapshot {
-                            current,
-                            entries: entries.clone(),
-                        });
-                    stored.page.session.apply_engine_history(&entries, current);
-                }
-                EngineEvent::FocusChanged { id, .. } => {
-                    // Docked when foregrounded (if still live then).
-                    stored.page.pending_focus = Some(id);
-                }
-                EngineEvent::EditableFocusChanged { .. } => {
-                    // Background focus cannot drive the shared keyboard.
-                }
-                EngineEvent::LoadFinished {
-                    generation, result, ..
-                } => match result {
-                    Ok(()) => {
-                        stored.page.session.mark_loaded(generation);
-                    }
-                    Err(err) => {
-                        stored.page.session.apply_failed(generation, err);
-                    }
-                },
-                EngineEvent::Frame(_)
-                | EngineEvent::FrameSlot { .. }
-                | EngineEvent::FrameReady { .. }
-                | EngineEvent::TabOpened { .. }
-                | EngineEvent::TabClosed { .. }
-                | EngineEvent::PopupRequested { .. }
-                | EngineEvent::NavigationBlocked { .. }
-                | EngineEvent::HistoryJumpFailed { .. }
-                | EngineEvent::CursorChanged { .. } => {}
-            }
-        }
-        if page_changed && self.browser.tabs_restored {
-            self.browser.panel.save_tabs();
-        }
     }
 }
 
