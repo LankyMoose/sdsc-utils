@@ -38,13 +38,13 @@ packaging/DLC.
 | `src/browser/cef_backend.rs` | CEF worker: init, one async OSR browser per tab, `OnPaint` → `FrameSlot`, navigation/tabs/resize/visibility/suspend/back/forward/reload/mouse/key/wheel/click-at/DOM reseed. |
 | `src/browser/dom.rs` | DOM target query JS; stable ids, viewport boxes, visibility, overflow clipping, scroll truth, autofocus id. |
 | `src/browser/cursor.rs` | Controller cursor: analog free point, magnet dock, D-pad flights, row-locked horizontals, R2 turbo. |
-| `src/browser/frame_slot.rs`, `src/ui/launcher/browser_frame.rs` | Per-tab latest RGBA; a custom `iced_wgpu` primitive uploads unseen generations into one stable texture. |
+| `src/browser/frame_slot.rs`, `src/ui/browser/browser_frame.rs` | Per-tab latest RGBA; a custom `iced_wgpu` primitive uploads unseen generations into one stable texture. |
 | `src/browser/tabs.rs`, `src/browser/bookmarks.rs` | Tab constants; persisted `bookmarks.json` (tabs are not restored across restarts). |
 | `src/browser/nav.rs`, `src/browser/keys.rs` | URL funnel; iced → engine key mapping. |
 | `src/ui/browser/grid.rs` | Tabs view geometry, focus/scroll, FLIP/card shell, bookmark strip. |
 | `src/ui/browser/state.rs`, `view.rs` | Panel state, standalone-window rendering, `BrowserMessage`. |
-| `src/app/browser.rs` | `BrowserAppState`, window lifecycle, pad/key routing, URL editor, tab/grid reducer. |
-| `src/app/launcher.rs` | Engine-facing tab operations (`open_browser_tab`, `activate_browser_tab`, `close_browser_tab`). |
+| `src/app/browser.rs` | `BrowserAppState`, Browser window lifecycle, pad/key/URL routing, tab/grid reducer, engine/session/tab/navigation/event `impl App` methods. |
+| `src/app/shell.rs` | Shell-level raw-key dispatch (`on_shell_raw_key`) routes Home/Browser/Launcher key handling. |
 | `src/ui/osk/`, `src/app/osk.rs` | System OSK overlay and routing. |
 | `src/app/actions.rs`, `src/hosted/` | Semantic action bindings and the hosted-app contract. |
 

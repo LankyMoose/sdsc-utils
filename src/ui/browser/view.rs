@@ -506,7 +506,7 @@ pub fn browser_page_view(
         // only. Never mint a per-frame image handle: the atlas cache misses
         // by construction and the page blinks at large viewports.
         let page = iced::widget::shader(
-            crate::ui::launcher::browser_frame::BrowserFrameProgram::new(
+            crate::ui::browser::browser_frame::BrowserFrameProgram::new(
                 std::sync::Arc::clone(session.frame_slot()),
                 panel.active_tab.0,
             )

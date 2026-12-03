@@ -52,7 +52,7 @@ rationale; do not treat the line refs as current code.
 - `EngineEvent::Frame` exists but production code never constructs it. Its UI
   branch (`src/app/launcher.rs:1488`) is dead.
 - `BrowserFrameProgram::update` only notices a newer slot generation when a
-  redraw already happened (`src/ui/launcher/browser_frame.rs:420-433`). Its
+  redraw already happened (`src/ui/browser/browser_frame.rs:420-433`). Its
   `FrameDemand::Now` self-request is not a wake source; one phase miss parks
   the page until the next unrelated message.
 - While visible, `ShellCursorTick` fires every 500 ms
@@ -136,7 +136,7 @@ is the landed design, kept for reference.
 
 - Files: `src/browser/cef_backend.rs` (`on_paint`, `TabContext`),
   `src/browser/engine.rs` (`EngineEvent`), `src/app/launcher.rs`
-  (`on_engine_event`), `src/ui/launcher/browser_frame.rs` (remove reliance on
+  (`on_engine_event`), `src/ui/browser/browser_frame.rs` (remove reliance on
   the self-request loop, keep the generation upload).
 - Add `EngineEvent::FrameReady { tab: TabId, generation: u64 }` (or an
   equivalent lightweight control event).
@@ -267,7 +267,7 @@ python scripts/qa_idle_redraw.py --scenario browser --assert
 
 - `src/browser/cef_backend.rs:867` - `on_paint` writes `FrameSlot` only.
 - `src/browser/engine.rs:297` / `648` - dead `Frame` event and emit path.
-- `src/ui/launcher/browser_frame.rs:420` - shader update depends on a redraw.
+- `src/ui/browser/browser_frame.rs:420` - shader update depends on a redraw.
 - `src/app/mod.rs:1807` - 2 Hz `ShellCursorTick` while a shell screen is visible.
 - `src/app/shell.rs:42` / `114` / `130` / `138` - show, arm, redraw gate, present.
 - `src/app/home.rs:593`, `src/app/browser.rs:3167`,

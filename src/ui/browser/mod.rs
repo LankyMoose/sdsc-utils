@@ -4,6 +4,7 @@
 //! `notes/agent/browser.md` for the engine/cursor contract and
 //! `notes/work/browser-home-pivot.md` for window ownership.
 
+pub mod browser_frame;
 pub mod cursor_surface;
 pub mod grid;
 pub mod state;

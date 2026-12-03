@@ -1,9 +1,9 @@
 # Shell, Home, and Launcher — current contract
 
-**Status:** current · **Last verified:** 2026-12-03 (`888f226`)
+**Status:** current · **Last verified:** 2026-12-04
 **When to read:** changing the shared fullscreen window, PS/Circle screen
 behavior, Home, Launcher, focus recovery, the shell cursor, the backdrop, toast
-hosting, or screen transitions.
+hosting, screen transitions, or shell-level raw-key routing.
 **Owns:** `src/app/shell.rs`, `src/app/home.rs`, `src/app/launcher.rs`,
 `src/ui/home/`, `src/ui/launcher/`, `src/ui/layout.rs`,
 `src/ui/cursor_hide.rs`, `src/ui/toast/`
@@ -30,6 +30,8 @@ HWND**. `src/app/shell.rs` owns the window; `home_window` / `browser_window` /
   one scrim timeline for that window.
 - Input priority is **Home → Browser → Launcher**. The active screen owns its
   own pad bank; do not let a lower screen see presses.
+- Shell-level raw keyboard dispatch lives in `on_shell_raw_key` (`app/shell.rs`):
+  it routes by active shell mode to Home, Browser, or Launcher key handlers.
 - The shell is **topmost in every mode while visible**. Raw show/hide bypasses
   winit's visible flag, so the present pass uses the Win32
   `force_shell_foreground` (not `window::gain_focus`). A 250 ms lost-present

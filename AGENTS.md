@@ -151,7 +151,7 @@ cargo build
 
 | Path | Owns | Start with |
 |---|---|---|
-| `src/app/` | iced daemon (`App`), shell/window lifecycle, message routing, `browser.rs`, `home.rs`, `launcher.rs`, `osk.rs`, `actions.rs`, `feedback.rs` | `mod.rs`, `shell.rs` |
+| `src/app/` | iced daemon (`App`), shell/window lifecycle, message routing; `browser.rs`/`launcher.rs` own Browser/Launcher app behavior; `shell.rs` owns shell/raw-key routing | `mod.rs`, `shell.rs` |
 | `src/browser/` | CEF engine seam/worker, DOM targets, cursor, tab/bookmark stores, security | `cef_backend.rs`, `engine.rs` |
 | `src/hosted/` | Hosted app contract v0: manifest, native surface, semantic actions, text session | `mod.rs` |
 | `src/ui/` | All iced views/styling: `theme.rs`, `popup/`, `configure/` (Settings; lightbar editor in `spectrum.rs`), `launcher/`, `browser/`, `home/`, `osk/`, `toast/`, `shader/`, `face/` (shared hints/rings), `pull.rs`, `motion.rs` | `theme.rs` |

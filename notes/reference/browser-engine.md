@@ -53,7 +53,7 @@ contract is [browser.md](../agent/browser.md).
 - `src/browser/cursor.rs` — controller cursor: analog free point, magnet
   dock with hysteresis/break-free, D-pad flights, unified page+header space,
   row-locked horizontals, R2 turbo.
-- `src/browser/frame_slot.rs` + `src/ui/launcher/browser_frame.rs` — per-tab
+- `src/browser/frame_slot.rs` + `src/ui/browser/browser_frame.rs` — per-tab
   latest RGBA; a custom `iced_wgpu` primitive uploads unseen generations into
   one stable texture (`queue.write_texture`). No per-frame image handles.
 - `src/browser/tabs.rs`, `src/browser/bookmarks.rs` — tab constants and the

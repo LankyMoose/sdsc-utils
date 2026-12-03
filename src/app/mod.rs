@@ -776,7 +776,7 @@ pub struct App {
     /// None while the shell is hidden for PS); this id stays warm so PS
     /// hide/resume never destroys/recreates the surface.
     shell_window: Option<window::Id>,
-    shell_mode: home::ShellScreen,
+    shell_mode: shell::ShellScreen,
     /// The shell window exists but is hidden (PS dismiss). The next open shows
     /// it again instead of creating a new HWND.
     shell_hidden: bool,
@@ -784,7 +784,7 @@ pub struct App {
     shell_pending_show: bool,
     /// A mode switch requested while the outgoing card is still animating out;
     /// `finish_*_close` consumes it and switches in place.
-    pending_shell_mode: Option<home::ShellScreen>,
+    pending_shell_mode: Option<shell::ShellScreen>,
     /// Monotonic token for the last shell show/hide request. Raw Win32
     /// visibility effects can run out of order; stale tokens no-op.
     shell_visibility_epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -810,7 +810,7 @@ pub struct App {
     home_visible: bool,
     /// Screen PS dismissed and the next PS restores. `None` = next PS opens
     /// Home. Circle/tile transitions clear it so a stale screen never resurfaces.
-    ps_resume: Option<home::ShellScreen>,
+    ps_resume: Option<shell::ShellScreen>,
     /// A PS resume was requested while the Launcher window was still closing;
     /// the WindowClosed path retries it.
     ps_resume_pending: bool,
@@ -1263,7 +1263,7 @@ impl App {
             launcher_window: None,
             launcher_visible: false,
             shell_window: None,
-            shell_mode: home::ShellScreen::Home,
+            shell_mode: shell::ShellScreen::Home,
             shell_hidden: true,
             shell_pending_show: false,
             pending_shell_mode: None,
@@ -2519,7 +2519,7 @@ impl App {
                 } else if self.osk.state.open {
                     self.on_osk_key(id, key)
                 } else {
-                    self.on_browser_raw_key(id, key)
+                    self.on_shell_raw_key(id, key)
                 }
             }
             Message::BrowserIme { id, event } => {

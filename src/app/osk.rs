@@ -245,7 +245,7 @@ impl App {
         if escape {
             return close;
         }
-        close.chain(self.on_browser_raw_key(id, raw))
+        close.chain(self.on_shell_raw_key(id, raw))
     }
 
     /// Discrete move from the pull-model OSK surface.

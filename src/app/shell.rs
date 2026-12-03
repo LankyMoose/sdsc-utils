@@ -10,11 +10,54 @@
 //! next PS shows it again. Mode switches happen in place.
 
 use super::{App, Message, PadInputOwner};
-use crate::app::home::ShellScreen;
 use crate::domain::pad::{NavReading, NavReadingsOutcome};
 use crate::ui::layout::{self, MonitorCover};
 use iced::Task;
 use iced::window;
+
+/// Screen the shell can show one at a time. Home is a peer screen, never an
+/// overlay on top of a managed app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShellScreen {
+    Home,
+    Launcher,
+    Browser,
+}
+
+/// Which screen currently owns the foreground. Home wins if several flags
+/// briefly overlap during a close; managed apps are mutually exclusive.
+pub(crate) fn visible_screen(home: bool, browser: bool, launcher: bool) -> Option<ShellScreen> {
+    if home {
+        Some(ShellScreen::Home)
+    } else if browser {
+        Some(ShellScreen::Browser)
+    } else if launcher {
+        Some(ShellScreen::Launcher)
+    } else {
+        None
+    }
+}
+
+/// Backdrop alpha the shell view may paint. A hidden/closed shell always
+/// paints zero; the shared timeline only matters while a screen is live.
+pub(crate) fn resolve_shell_backdrop_alpha(
+    hidden: bool,
+    backdrop: crate::ui::motion::ShellBackdrop,
+    now: std::time::Instant,
+) -> f32 {
+    if hidden { 0.0 } else { backdrop.alpha(now) }
+}
+
+/// A close that is part of an in-place shell swap keeps the shared dim up;
+/// only a hide-to-desktop dismiss fades it out. `shell_opening` is set by the
+/// Home/Browser/Launcher hand-off callers before the outgoing close starts,
+/// so the dim never hides and re-shows between screens.
+pub(crate) fn close_keeps_shell_backdrop(
+    shell_opening: bool,
+    pending_shell_mode: Option<ShellScreen>,
+) -> bool {
+    shell_opening || pending_shell_mode.is_some()
+}
 
 /// The pad-action owner for a shell mode. One mapping so ownership cannot
 /// drift between the mode switch and the next input edge.
@@ -607,6 +650,70 @@ impl App {
         };
         self.shell_visibility_task(id, false)
             .chain(self.rehost_toast_after_composite())
+    }
+
+    /// Shell-level raw keyboard dispatch for the shared shell HWND modes.
+    ///
+    /// Home, Browser, and Launcher each own their key handling; this routes by
+    /// active window/mode so shell callers do not need screen-specific names.
+    pub(crate) fn on_shell_raw_key(
+        &mut self,
+        id: window::Id,
+        raw: crate::browser::keys::RawKey,
+    ) -> Task<Message> {
+        self.haptic_pad_serial = None;
+        if Some(id) == self.home_window && self.home_visible {
+            return self.on_home_key(raw);
+        }
+        if Some(id) == self.browser_window && self.browser_visible {
+            return self.on_browser_key(raw);
+        }
+        if Some(id) != self.launcher_window || !self.launcher_visible {
+            return Task::none();
+        }
+        self.note_launcher_activity();
+        // Launcher key mapping: arrows/Enter act on press; Escape/Enter track
+        // both edges for holds.
+        if raw.pressed {
+            let action = match &raw.key {
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => {
+                    Some(super::LauncherKeyAction::Cancel)
+                }
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) => {
+                    Some(super::LauncherKeyAction::Confirm)
+                }
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => {
+                    Some(super::LauncherKeyAction::Up)
+                }
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => {
+                    Some(super::LauncherKeyAction::Down)
+                }
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) => {
+                    Some(super::LauncherKeyAction::Left)
+                }
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) => {
+                    Some(super::LauncherKeyAction::Right)
+                }
+                _ => None,
+            };
+            if let Some(action) = action {
+                return self.on_start_key(id, action, true);
+            }
+        } else {
+            let action = match &raw.key {
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => {
+                    Some(super::LauncherKeyAction::Cancel)
+                }
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) => {
+                    Some(super::LauncherKeyAction::Confirm)
+                }
+                _ => None,
+            };
+            if let Some(action) = action {
+                return self.on_start_key(id, action, false);
+            }
+        }
+        Task::none()
     }
 }
 

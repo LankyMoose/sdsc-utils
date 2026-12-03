@@ -3,10 +3,14 @@
 //!
 //! Home owns the window lifecycle and pad/key routing for the topmost overlay;
 //! this module keeps the installed/active app bookkeeping the shell applies.
+//! Shell screen identity and shell-only helpers live in `app::shell`.
 //! Launcher and Browser are the managed apps; Home itself is the shell.
 
 use std::collections::HashSet;
 
+use crate::app::shell::{
+    ShellScreen, close_keeps_shell_backdrop, resolve_shell_backdrop_alpha, visible_screen,
+};
 use crate::domain::navigation::{ActionOutcome, MoveOutcome, NavAxis, NavCue, NavSurface};
 use crate::domain::pad::{PadAction, PadButton, PadButtonAction};
 use crate::platform::ui_sound::UiSoundKind;
@@ -17,50 +21,6 @@ use crate::platform::ui_sound::UiSoundKind;
 pub enum AppId {
     Launcher,
     Browser,
-}
-
-/// Screen the shell can show one at a time. Home is a peer screen, never an
-/// overlay on top of a managed app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShellScreen {
-    Home,
-    Launcher,
-    Browser,
-}
-
-/// Which screen currently owns the foreground. Home wins if several flags
-/// briefly overlap during a close; managed apps are mutually exclusive.
-pub fn visible_screen(home: bool, browser: bool, launcher: bool) -> Option<ShellScreen> {
-    if home {
-        Some(ShellScreen::Home)
-    } else if browser {
-        Some(ShellScreen::Browser)
-    } else if launcher {
-        Some(ShellScreen::Launcher)
-    } else {
-        None
-    }
-}
-
-/// Backdrop alpha the shell view may paint. A hidden/closed shell always
-/// paints zero; the shared timeline only matters while a screen is live.
-pub(crate) fn resolve_shell_backdrop_alpha(
-    hidden: bool,
-    backdrop: crate::ui::motion::ShellBackdrop,
-    now: std::time::Instant,
-) -> f32 {
-    if hidden { 0.0 } else { backdrop.alpha(now) }
-}
-
-/// A close that is part of an in-place shell swap keeps the shared dim up;
-/// only a hide-to-desktop dismiss fades it out. `shell_opening` is set by the
-/// Home/Browser/Launcher hand-off callers before the outgoing close starts,
-/// so the dim never hides and re-shows between screens.
-pub(crate) fn close_keeps_shell_backdrop(
-    shell_opening: bool,
-    pending_shell_mode: Option<ShellScreen>,
-) -> bool {
-    shell_opening || pending_shell_mode.is_some()
 }
 
 /// Shell work required after a Home transition. Order matters: unfocus/hide
