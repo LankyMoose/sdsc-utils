@@ -206,6 +206,38 @@ fn start_windows() -> (SpeechHandle, SpeechStream) {
 }
 
 #[cfg(windows)]
+fn request_microphone_access() -> Result<(), String> {
+    use windows::Security::Authorization::AppCapabilityAccess::{
+        AppCapability, AppCapabilityAccessStatus,
+    };
+    use windows::core::h;
+
+    let capability = AppCapability::Create(h!("microphone"))
+        .map_err(|e| format!("microphone capability check failed: {e}"))?;
+    let status = capability
+        .RequestAccessAsync()
+        .map_err(|e| format!("microphone permission request failed: {e}"))?
+        .get()
+        .map_err(|e| format!("microphone permission request failed: {e}"))?;
+
+    match status {
+        AppCapabilityAccessStatus::Allowed => Ok(()),
+        AppCapabilityAccessStatus::DeniedByUser | AppCapabilityAccessStatus::DeniedBySystem => {
+            let _ = std::process::Command::new("explorer.exe")
+                .arg("ms-settings:privacy-microphone")
+                .spawn();
+            Err("Microphone access denied. Opened Windows Settings > Privacy & security > Microphone.".to_string())
+        }
+        AppCapabilityAccessStatus::NotDeclaredByApp => {
+            // Unpackaged/dev builds may not have package capability declaration;
+            // let SpeechRecognizer report a clearer error if mic is truly unavailable.
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(windows)]
 fn map_speech_error(context: &str, err: windows::core::Error) -> String {
     const SPERR_SPEECH_PRIVACY_POLICY_NOT_ACCEPTED: u32 = 0x8004_5509;
     let code = err.code().0 as u32;
@@ -240,6 +272,8 @@ fn run_windows_recognizer(
             windows::Win32::System::Com::COINIT_MULTITHREADED,
         );
     }
+
+    request_microphone_access()?;
 
     let recognizer = SpeechRecognizer::new().map_err(|e| format!("recognizer init failed: {e}"))?;
 

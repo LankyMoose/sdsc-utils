@@ -46,6 +46,7 @@ windows = { version = "0.61", features = [
     "Globalization",
     "Management_Deployment",
     "Media_SpeechRecognition",
+    "Security_Authorization_AppCapabilityAccess",
     "Storage_Search",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_HumanInterfaceDevice",
