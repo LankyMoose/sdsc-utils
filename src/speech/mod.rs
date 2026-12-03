@@ -8,6 +8,11 @@
 //! `notes/work/speech-dlc.md`). Debug builds support mock injection via
 //! `SDSC_MOCK_STT_*` env vars and replay `osk.dictation`.
 
+mod backend;
+pub mod model;
+pub mod runtime;
+mod vosk_ffi;
+
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::stream;
 use std::pin::Pin;
@@ -21,6 +26,8 @@ pub enum SpeechEvent {
     Hypothesis(String),
     /// Final recognized text; safe to commit through the OSK host contract.
     Result(String),
+    /// Throttled mic input level in 0.0..=1.0 for dictation animation.
+    Level(f32),
     /// Recognition failed or became unavailable.
     Error(String),
     /// Worker stopped (user stop, close, or session end).
@@ -58,9 +65,36 @@ pub fn start() -> (SpeechHandle, SpeechStream) {
     if let Some(mock) = mock_from_env() {
         return mock;
     }
-    start_unavailable(
-        "Speech recognition is not installed. Install a speech runtime and model in Settings.",
-    )
+    start_real()
+}
+
+fn start_real() -> (SpeechHandle, SpeechStream) {
+    let runtime = match runtime::runtime_status() {
+        runtime::RuntimeStatus::Ready(dir) => dir,
+        runtime::RuntimeStatus::NotInstalled => {
+            return start_unavailable(
+                "Speech runtime is not installed. Install the speech engine in Settings.",
+            );
+        }
+        runtime::RuntimeStatus::Invalid(dir) => {
+            return start_unavailable(&format!("Speech runtime is invalid: {}", dir.display()));
+        }
+    };
+    let model = match model::model_status() {
+        model::ModelStatus::Ready(dir) => dir,
+        model::ModelStatus::NotInstalled => {
+            return start_unavailable(
+                "Speech model is not installed. Install a speech model in Settings.",
+            );
+        }
+        model::ModelStatus::Invalid(dir) => {
+            return start_unavailable(&format!("Speech model is invalid: {}", dir.display()));
+        }
+        model::ModelStatus::NotFound(dir) => {
+            return start_unavailable(&format!("Speech model not found: {}", dir.display()));
+        }
+    };
+    backend::start_vosk(runtime, model)
 }
 
 #[cfg(debug_assertions)]

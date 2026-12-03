@@ -509,6 +509,7 @@ impl App {
         self.osk.speech = Some(handle);
         self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
         self.osk.state.dictation_hypothesis.clear();
+        self.osk.state.dictation_level = 0.0;
         crate::platform::trace::event(
             crate::platform::trace::Lane::Platform,
             "osk.dictation.start",
@@ -540,6 +541,7 @@ impl App {
         if self.osk.state.open {
             self.osk.state.dictation = crate::ui::osk::DictationStatus::Idle;
             self.osk.state.dictation_hypothesis.clear();
+            self.osk.state.dictation_level = 0.0;
         }
         Task::none()
     }
@@ -557,6 +559,7 @@ impl App {
             SpeechEvent::Started => {
                 self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
                 self.osk.state.dictation_hypothesis.clear();
+                self.osk.state.dictation_level = 0.0;
                 crate::platform::trace::event(
                     crate::platform::trace::Lane::Platform,
                     "osk.dictation.started",
@@ -590,6 +593,10 @@ impl App {
                 }
                 self.apply_osk_text(&text)
             }
+            SpeechEvent::Level(level) => {
+                self.osk.state.dictation_level = level.clamp(0.0, 1.0);
+                Task::none()
+            }
             SpeechEvent::Error(err) => {
                 crate::platform::trace::event(
                     crate::platform::trace::Lane::Platform,
@@ -599,12 +606,14 @@ impl App {
                 .emit();
                 self.osk.speech = None;
                 self.osk.state.dictation_hypothesis.clear();
+                self.osk.state.dictation_level = 0.0;
                 self.osk.state.dictation = crate::ui::osk::DictationStatus::Error(err);
                 Task::none()
             }
             SpeechEvent::Stopped => {
                 self.osk.speech = None;
                 self.osk.state.dictation_hypothesis.clear();
+                self.osk.state.dictation_level = 0.0;
                 if matches!(
                     self.osk.state.dictation,
                     crate::ui::osk::DictationStatus::Listening

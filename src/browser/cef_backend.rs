@@ -55,8 +55,8 @@ pub(crate) fn loaded_engine_dir() -> Option<std::path::PathBuf> {
 /// Resolve the CEF runtime directory. Search order:
 /// 1. `CEF_PATH` (explicit/dev override; may point at the versioned parent).
 /// 2. The `BrowserEngine` optional MSIX package (`...\cef`).
-/// 3. The local versioned store (`cef-engine.current` → `cef-engine-<stamp>`).
-/// 4. A legacy `cef\` next to the executable (pre-APPDATA portable bundles).
+/// 3. The local versioned store (`lib/cef/current.txt` → `lib/cef/runtimes/<id>`).
+/// 4. A legacy `cef\` next to the executable (portable sidecar bundles).
 /// 5. The build-time `OUT_DIR` fallback (debug builds only).
 ///
 /// A directory is only accepted when the runtime files CEF must load exist;
@@ -249,7 +249,10 @@ fn initialize_cef(dir: &std::path::Path) -> bool {
     #[cfg(windows)]
     set_dll_directory(dir);
     pin_api();
-    let cache = crate::persist::paths::data_dir().join("cef");
+    let cache = crate::persist::paths::data_dir()
+        .join("lib")
+        .join("cef")
+        .join("cache");
     let _ = std::fs::create_dir_all(&cache);
     let log = cache.join("cef.log");
     let mut settings = Settings {

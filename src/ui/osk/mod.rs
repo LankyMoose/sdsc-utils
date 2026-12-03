@@ -81,6 +81,8 @@ pub struct OskState {
     pub dictation: DictationStatus,
     /// Latest interim hypothesis while listening. Cleared on stop/close.
     pub dictation_hypothesis: String,
+    /// Real mic input level (0.0..=1.0), throttled from the speech backend.
+    pub dictation_level: f32,
 }
 
 impl OskState {
@@ -91,6 +93,7 @@ impl OskState {
             qwerty: QwertyKeyboard::new(),
             dictation: DictationStatus::Idle,
             dictation_hypothesis: String::new(),
+            dictation_level: 0.0,
         }
     }
 
@@ -110,6 +113,7 @@ impl OskState {
         self.qwerty.reset();
         self.dictation = DictationStatus::Idle;
         self.dictation_hypothesis.clear();
+        self.dictation_level = 0.0;
     }
 
     pub fn layer(&self) -> Layer {
@@ -160,7 +164,11 @@ pub fn view(state: &OskState) -> Element<'static, OskMessage> {
 
     let hint =
         "D-pad Move · Cross Select · Triangle Bksp · Square Symbols · Options Enter · Circle Close";
-    let status = dictation_status_text(&state.dictation, &state.dictation_hypothesis);
+    let status = dictation_status_text(
+        &state.dictation,
+        &state.dictation_hypothesis,
+        state.dictation_level,
+    );
     let card = container(
         column![
             header,
@@ -215,6 +223,7 @@ fn qwerty_body(state: &OskState) -> Element<'static, OskMessage> {
 fn dictation_status_text(
     status: &DictationStatus,
     hypothesis: &str,
+    level: f32,
 ) -> Element<'static, OskMessage> {
     let (label, color) = match status {
         DictationStatus::Idle => ("Dictation: off".to_string(), theme::DIM),
@@ -226,12 +235,57 @@ fn dictation_status_text(
         }
     };
     let status_line = text(label).size(11.0).color(color);
-    let show_hypothesis = !hypothesis.is_empty()
-        && matches!(
-            status,
-            DictationStatus::Listening | DictationStatus::Processing
-        );
-    if show_hypothesis {
+    let listening = matches!(
+        status,
+        DictationStatus::Listening | DictationStatus::Processing
+    );
+    let show_hypothesis = !hypothesis.is_empty() && listening;
+
+    if listening {
+        let meter_w = 180.0f32;
+        let fill_w = (level.clamp(0.0, 1.0) * meter_w).max(if level > 0.001 { 2.0 } else { 0.0 });
+        let meter = container(
+            container(space())
+                .width(Length::Fixed(fill_w))
+                .height(Length::Fixed(4.0))
+                .style(|_| container::Style {
+                    background: Some(iced::Background::Color(theme::ACCENT)),
+                    border: iced::Border {
+                        radius: 2.0.into(),
+                        ..iced::Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+        )
+        .width(Length::Fixed(meter_w))
+        .height(Length::Fixed(4.0))
+        .style(|_| container::Style {
+            background: Some(iced::Background::Color(theme::alpha(theme::INK, 0.12))),
+            border: iced::Border {
+                radius: 2.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        });
+
+        let status_row = row![status_line, meter]
+            .spacing(10)
+            .align_y(Alignment::Center);
+
+        if show_hypothesis {
+            let hyp = container(
+                text(format!("Hearing: {hypothesis}"))
+                    .size(13.0)
+                    .color(theme::INK),
+            )
+            .padding([6, 10])
+            .width(Fill)
+            .style(theme::surface);
+            column![status_row, hyp].spacing(4).width(Fill).into()
+        } else {
+            status_row.into()
+        }
+    } else if show_hypothesis {
         let hyp = container(
             text(format!("Hearing: {hypothesis}"))
                 .size(13.0)
@@ -313,8 +367,12 @@ mod tests {
         let mut state = OskState::new();
         state.open("Browser page");
         state.dictation = DictationStatus::Listening;
+        state.dictation_level = 0.7;
+        state.dictation_hypothesis = "hello".to_string();
         state.close();
         assert_eq!(state.dictation, DictationStatus::Idle);
+        assert_eq!(state.dictation_level, 0.0);
+        assert!(state.dictation_hypothesis.is_empty());
     }
 
     #[test]
