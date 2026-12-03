@@ -48,7 +48,7 @@ pub struct SystemOsk {
     /// latch state even if its hidden window missed the transition redraw.
     pub nav_epoch: u64,
     /// Active dictation worker handle. Dropping/stopping it ends recognition.
-    pub speech: Option<crate::platform::speech::SpeechHandle>,
+    pub speech: Option<crate::speech::SpeechHandle>,
 }
 
 impl SystemOsk {
@@ -505,7 +505,7 @@ impl App {
             return Task::none();
         }
         let _ = self.stop_osk_dictation("restart");
-        let (handle, stream) = crate::platform::speech::start();
+        let (handle, stream) = crate::speech::start();
         self.osk.speech = Some(handle);
         self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
         self.osk.state.dictation_hypothesis.clear();
@@ -544,11 +544,8 @@ impl App {
         Task::none()
     }
 
-    pub(crate) fn on_osk_speech(
-        &mut self,
-        event: crate::platform::speech::SpeechEvent,
-    ) -> Task<Message> {
-        use crate::platform::speech::SpeechEvent;
+    pub(crate) fn on_osk_speech(&mut self, event: crate::speech::SpeechEvent) -> Task<Message> {
+        use crate::speech::SpeechEvent;
         if !self.osk.state.open {
             // OSK closed; ignore late events and ensure worker is gone.
             if matches!(event, SpeechEvent::Stopped | SpeechEvent::Error(_)) {

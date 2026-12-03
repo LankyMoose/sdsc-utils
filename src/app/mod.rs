@@ -188,7 +188,7 @@ pub enum Message {
     /// System OSK overlay message (no interactive keys; reserved).
     Osk(crate::ui::osk::OskMessage),
     /// Speech recognition event for the OSK dictation session.
-    OskSpeech(crate::platform::speech::SpeechEvent),
+    OskSpeech(crate::speech::SpeechEvent),
     /// Debug-only: capture the OSK overlay after the settle delay.
     #[cfg(debug_assertions)]
     OskCapture,

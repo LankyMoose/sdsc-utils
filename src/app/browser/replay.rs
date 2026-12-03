@@ -779,31 +779,31 @@ impl App {
                 let event = if let Some(text) =
                     step.params.get("text").and_then(serde_json::Value::as_str)
                 {
-                    crate::platform::speech::SpeechEvent::Result(text.to_string())
+                    crate::speech::SpeechEvent::Result(text.to_string())
                 } else if let Some(text) = step
                     .params
                     .get("hypothesis")
                     .and_then(serde_json::Value::as_str)
                 {
-                    crate::platform::speech::SpeechEvent::Hypothesis(text.to_string())
+                    crate::speech::SpeechEvent::Hypothesis(text.to_string())
                 } else if let Some(err) =
                     step.params.get("error").and_then(serde_json::Value::as_str)
                 {
-                    crate::platform::speech::SpeechEvent::Error(err.to_string())
+                    crate::speech::SpeechEvent::Error(err.to_string())
                 } else if step
                     .params
                     .get("started")
                     .and_then(serde_json::Value::as_bool)
                     == Some(true)
                 {
-                    crate::platform::speech::SpeechEvent::Started
+                    crate::speech::SpeechEvent::Started
                 } else if step
                     .params
                     .get("stopped")
                     .and_then(serde_json::Value::as_bool)
                     == Some(true)
                 {
-                    crate::platform::speech::SpeechEvent::Stopped
+                    crate::speech::SpeechEvent::Stopped
                 } else {
                     return Task::none();
                 };
