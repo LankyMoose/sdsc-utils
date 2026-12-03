@@ -5786,13 +5786,27 @@ impl super::App {
                     self.on_history_jump_failed(tab, index, reason);
                 }
             }
-            EngineEvent::TitleChanged { tab: _, title } => {
+            EngineEvent::TitleChanged { tab, title } => {
                 if let Some(stored) = self.browser.panel.tab_mut(tab) {
                     stored.page.title_generation = stored.page.title_generation.wrapping_add(1);
-                    stored.page.session.note_title(title);
+                    stored.page.session.note_title(title.clone());
                 }
+                crate::platform::trace::event(
+                    crate::platform::trace::Lane::Browser,
+                    "browser.title_changed",
+                )
+                .field("tab", tab.0)
+                .field("title", title.as_deref().unwrap_or(""))
+                .emit();
             }
             EngineEvent::UrlChanged { tab, url } => {
+                crate::platform::trace::event(
+                    crate::platform::trace::Lane::Browser,
+                    "browser.url_changed",
+                )
+                .field("tab", tab.0)
+                .field("url", url.as_str())
+                .emit();
                 let trace_prev = is_active.then(|| {
                     let flow = self
                         .pending_browser_trace

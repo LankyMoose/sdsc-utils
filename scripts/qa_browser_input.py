@@ -175,7 +175,7 @@ def main() -> int:
                         rec = json.loads(line)
                     except Exception:
                         continue
-                    if rec.get("event") in ("title.changed", "nav.commit"):
+                    if rec.get("event") in ("title.changed", "browser.title_changed", "nav.commit"):
                         title = str(rec.get("title") or title)
         engine_log = next(sandbox.glob("trace/session-*/engine.jsonl"), None) if sandbox else None
         engine_text = (

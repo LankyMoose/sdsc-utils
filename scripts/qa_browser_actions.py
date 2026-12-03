@@ -120,7 +120,7 @@ def main() -> int:
                         rec = json.loads(line)
                     except Exception:
                         continue
-                    if rec.get("event") in ("nav.commit", "url.changed", "browser.navigate"):
+                    if rec.get("event") in ("nav.commit", "url.changed", "browser.url_changed", "browser.navigate", "address"):
                         url = str(rec.get("url") or url)
         trace_dir = next(sandbox.glob("trace/session-*"), None) if sandbox else None
         events = []
