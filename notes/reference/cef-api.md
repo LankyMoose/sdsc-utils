@@ -73,7 +73,7 @@ Status legend:
 | Capability | CEF API | Handler | Status | Our code |
 |---|---|---|---|---|
 | Session history | `BrowserHost::GetNavigationEntries`, `GetVisibleNavigationEntry`, `NavigationEntry`, `NavigationEntryVisitor` | visitor callback | **wired** (snapshot is authoritative; UI projects it) | `src/browser/cef_backend.rs`, `src/browser/mod.rs` |
-| Back/forward | `Browser::CanGoBack/GoBack/CanGoForward/GoForward`; `LoadHandler::OnLoadingStateChange` flags | load | **wired** (CEF flags gate; one step per snapshot) | `src/app/browser.rs`, `src/app/launcher.rs` |
+| Back/forward | `Browser::CanGoBack/GoBack/CanGoForward/GoForward`; `LoadHandler::OnLoadingStateChange` flags | load | **wired** (CEF flags gate; one step per snapshot) | `src/app/browser/runtime.rs`, `src/app/launcher.rs` |
 | Reload / stop | `Browser::Reload`, `ReloadIgnoreCache`, `StopLoad` | none | **reload wired**; stop wrapper only | `src/app/launcher.rs:on_browser_reload` |
 | URL / title / favicon | `DisplayHandler::OnAddressChange/OnTitleChange/OnFaviconURLChange` | display | **wired** | `src/browser/cef_backend.rs` |
 | Page favicon image | `BrowserHost::DownloadImage`, `DownloadImageCallback`, `Image::GetAsBitmap/GetAsPNG` | callback | **wired** (CEF primary; local decoder fallback) | `src/browser/cef_backend.rs`, `src/browser/favicon.rs` |
@@ -259,7 +259,7 @@ Implementation notes (`src/browser/cef_backend.rs`):
 3. Add the command/event shape to `src/browser/engine.rs`.
 4. Implement the CEF handler/command in `src/browser/cef_backend.rs`.
 5. Route active/background events in `src/app/launcher.rs`.
-6. Add UI state/message handling (`src/ui/browser/`, `src/app/browser.rs`).
+6. Add UI state/message handling (`src/ui/browser/`, `src/app/browser/`).
 7. Add a trace action/outcome and a replay step if the action is user-visible.
 8. Add tests; run `bash scripts/ci.sh`.
 9. Update the capability matrix above and `browser-engine.md`.

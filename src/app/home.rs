@@ -399,10 +399,7 @@ impl App {
         }
         // One commit cue for the screen change; the close paths themselves
         // stay silent. A close already in flight owns the cue.
-        if (self.browser_visible || self.launcher_visible)
-            && !self.browser_closing()
-            && !self.launcher_closing()
-        {
+        if self.managed_app_visible() && !self.browser_closing() && !self.launcher_closing() {
             self.apply_action_outcome(ActionOutcome::Accepted {
                 cue: NavCue::Action,
             });
@@ -535,7 +532,7 @@ impl App {
         // Circle/auto-close semantics: a later PS starts at Home, not the
         // screen that was dismissed before this close.
         self.clear_ps_resume();
-        let last_shell = !self.browser_visible && !self.launcher_visible && !self.shell_opening;
+        let last_shell = self.is_last_visible_shell(crate::app::shell::ShellScreen::Home);
         if self.shell_cursor_hidden && last_shell {
             self.reset_shell_cursor_clock();
             self.set_shell_cursor_hidden(false);

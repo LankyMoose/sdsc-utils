@@ -75,7 +75,7 @@ contract is [browser.md](../agent/browser.md).
   frozen visual order, star overlay, and the FLIP transition over the existing
   per-tab `FrameSlot` texture. The engine viewport is never resized; the card
   aspect is the live page aspect, so content does not reflow or stretch.
-- `src/app/browser.rs` — top-level `BrowserAppState`, window lifecycle,
+- `src/app/browser/` — `BrowserAppState`, window lifecycle, replay/trace, grid, input, install, and runtime `impl App` methods.
   pad/key routing, URL editor (Browser URL OSK host), tab operations, grid
   reducer, and `BrowserMessage` reducer. Tab open/switch/close helpers live
   beside the Launcher browser glue (`open_browser_tab`, `activate_browser_tab`,

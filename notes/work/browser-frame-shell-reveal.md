@@ -85,7 +85,7 @@ rationale; do not treat the line refs as current code.
 - **The warm surface is left holding a settled frame, not the hidden exit
   frame.** `finish_home_close` / `finish_browser_window_close` /
   `finish_launcher_close` clear `*_shell_anim` before the raw hide runs
-  (`src/app/home.rs:593-608`, `src/app/browser.rs:3167-3183`,
+  (`src/app/home.rs:593-608`, `src/app/browser/lifecycle.rs`,
   `src/app/launcher.rs:4665-4680`). With the anim `None`, the view falls back
   to `PanelVisual::full()` / `ShellFrame::full()`
   (`src/app/mod.rs:1948-1951`, `1986-1989`; Launcher branch ~`2085-2100`).
@@ -270,7 +270,7 @@ python scripts/qa_idle_redraw.py --scenario browser --assert
 - `src/ui/browser/browser_frame.rs:420` - shader update depends on a redraw.
 - `src/app/mod.rs:1807` - 2 Hz `ShellCursorTick` while a shell screen is visible.
 - `src/app/shell.rs:42` / `114` / `130` / `138` - show, arm, redraw gate, present.
-- `src/app/home.rs:593`, `src/app/browser.rs:3167`,
+- `src/app/home.rs:593`, `src/app/browser/lifecycle.rs`,
   `src/app/launcher.rs:4665` - exit completion clears the anim before hide.
 - `src/app/mod.rs:1948` / `1986` - view fallback from `None` is `full`.
 - `src/app/mod.rs:1701` - raw redraw listener without generation.

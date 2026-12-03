@@ -305,7 +305,7 @@ impl App {
             );
             return Task::none();
         }
-        if self.browser_visible || self.launcher_visible {
+        if self.managed_app_visible() {
             crate::controller::hid::diag::diag_info(
                 "ui-diag: home open after toast skipped (managed app visible)",
             );

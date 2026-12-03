@@ -648,7 +648,7 @@ pub enum LauncherKeyAction {
 
 /// Surface currently entitled to source-side button actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum PadInputOwner {
+pub(crate) enum PadInputOwner {
     #[default]
     None,
     Home,
@@ -1823,7 +1823,7 @@ impl App {
         // One native-cursor clock for the whole shell. It keeps running across
         // Launcher/Home/Browser swaps and is the only thing that hides/shows
         // the pointer while a shell screen is visible.
-        if self.home_visible || self.browser_visible || self.launcher_visible {
+        if self.shell_visible() {
             subscriptions.push(
                 iced::time::every(Duration::from_millis(500)).map(|_| Message::ShellCursorTick),
             );
@@ -2720,7 +2720,10 @@ impl App {
     }
 
     fn on_start_opened(&mut self, id: window::Id) -> Task<Message> {
-        if Some(id) == self.launcher_window && self.launcher_visible {
+        let launcher_open = Some(id) == self.launcher_window && self.launcher_visible;
+        let launcher_shell_active = Some(id) == self.shell_window
+            && self.shell_mode == crate::app::shell::ShellScreen::Launcher;
+        if launcher_open || launcher_shell_active {
             self.shell_opening = false;
             self.launcher_nav_ready = true;
             self.nav_not_ready_warned = false;
@@ -3341,7 +3344,7 @@ impl App {
                     .queue_launch_quiet(self.hid_worker.take_launch_serials());
                 let ctx = crate::session::ApplyContext {
                     home_visible: self.home_visible,
-                    managed_app_visible: self.browser_visible || self.launcher_visible,
+                    managed_app_visible: self.managed_app_visible(),
                     fullscreen: launcher_input::foreground_is_exclusive_fullscreen(),
                     now: Instant::now(),
                     lightbar_enabled: self.claims.is_enabled(),
@@ -3384,7 +3387,7 @@ impl App {
                         crate::controller::hid::diag::diag_info(
                             "ui-diag: OpenHome ignored (automated input lock)",
                         );
-                    } else if self.browser_visible || self.launcher_visible {
+                    } else if self.managed_app_visible() {
                         // Home is a peer screen: a controller connect must not
                         // interrupt a running managed app.
                         crate::controller::hid::diag::diag_info(
@@ -3457,7 +3460,7 @@ impl App {
     fn apply_controllers(&mut self, controllers: Vec<ControllerStatus>) -> Task<Message> {
         let ctx = crate::session::ApplyContext {
             home_visible: self.home_visible,
-            managed_app_visible: self.browser_visible || self.launcher_visible,
+            managed_app_visible: self.managed_app_visible(),
             fullscreen: launcher_input::foreground_is_exclusive_fullscreen(),
             now: Instant::now(),
             lightbar_enabled: self.claims.is_enabled(),
@@ -3628,7 +3631,7 @@ impl App {
     ) -> Task<Message> {
         let mut connect_open_start =
             open_start_after && events.iter().any(|event| event.body == "Connected");
-        if connect_open_start && (self.browser_visible || self.launcher_visible) {
+        if connect_open_start && self.managed_app_visible() {
             crate::controller::hid::diag::diag_info(
                 "ui-diag: auto-open suppressed (managed app visible)",
             );

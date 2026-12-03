@@ -363,6 +363,51 @@ impl App {
         self.apply_shell_pad_owner(PadInputOwner::None);
     }
 
+    /// Any shell screen is currently visible.
+    pub(crate) fn shell_visible(&self) -> bool {
+        self.home_visible || self.browser_visible || self.launcher_visible
+    }
+
+    /// A managed app (Browser or Launcher) owns the shell surface.
+    pub(crate) fn managed_app_visible(&self) -> bool {
+        self.browser_visible || self.launcher_visible
+    }
+
+    /// Pad input owner for the currently visible shell screen.
+    pub(crate) fn shell_pad_owner(&self) -> PadInputOwner {
+        if self.home_visible {
+            PadInputOwner::Home
+        } else if self.browser_visible {
+            PadInputOwner::Browser
+        } else if self.launcher_visible {
+            PadInputOwner::Launcher
+        } else {
+            PadInputOwner::None
+        }
+    }
+
+    /// Another shell screen is visible (excluding `screen`).
+    pub(crate) fn other_shell_visible(&self, screen: ShellScreen) -> bool {
+        match screen {
+            ShellScreen::Home => self.browser_visible || self.launcher_visible,
+            ShellScreen::Browser => self.home_visible || self.launcher_visible,
+            ShellScreen::Launcher => self.home_visible || self.browser_visible,
+        }
+    }
+
+    /// Closing `screen` would leave no other shell surface visible and no
+    /// replacement shell opening. Desktop-dismiss paths use this to restore the
+    /// native cursor and hide the warm shell.
+    pub(crate) fn is_last_visible_shell(&self, screen: ShellScreen) -> bool {
+        !self.shell_opening && !self.other_shell_visible(screen)
+    }
+
+    /// Launcher manual-add modal owns keyboard/text input. Browser/OSK
+    /// coordination must not peek at Launcher state directly.
+    pub(crate) fn launcher_modal_owns_text_input(&self) -> bool {
+        self.launcher_state.manual_add.is_some()
+    }
+
     /// The shell owns pad ownership. Ownership changes are the one place that
     /// re-arms source-side taps and the destination nav bank, and they seed
     /// from the snapshot: rest is a state, not a future edge. A pad held

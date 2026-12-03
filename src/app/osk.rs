@@ -356,7 +356,7 @@ impl App {
         if self.osk.state.open {
             return self.replay_osk_dir(action);
         }
-        if self.launcher_state.manual_add.is_some() {
+        if self.launcher_modal_owns_text_input() {
             return self.on_manual_add_pad_action(action);
         }
         if self.home_visible || !self.browser_visible {
@@ -455,7 +455,7 @@ impl App {
             };
             return self.on_osk_tap_actions(&[action]);
         }
-        if self.launcher_state.manual_add.is_some() {
+        if self.launcher_modal_owns_text_input() {
             let action = match button {
                 PadButton::Cross => Some(NavAction::Confirm),
                 PadButton::Circle => Some(NavAction::Cancel),

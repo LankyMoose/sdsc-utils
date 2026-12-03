@@ -1352,15 +1352,7 @@ impl App {
         } else {
             self.last_edge_seq = None;
         }
-        let owner = if self.home_visible {
-            PadInputOwner::Home
-        } else if self.browser_visible {
-            PadInputOwner::Browser
-        } else if launcher_open {
-            PadInputOwner::Launcher
-        } else {
-            PadInputOwner::None
-        };
+        let owner = self.shell_pad_owner();
         crate::platform::trace::event(crate::platform::trace::Lane::Input, "pad.route")
             .field("owner", format!("{owner:?}"))
             .field("edge_seq", edge.seq)
@@ -1403,7 +1395,7 @@ impl App {
             }
             return self.on_osk_tap_actions(tap_actions);
         }
-        if self.browser_visible {
+        if owner == PadInputOwner::Browser {
             let task = self.on_browser_pad(&readings, tap_actions);
             if analog_changed {
                 // CursorSurface sleeps when the ring pose stops changing;
@@ -1536,7 +1528,7 @@ impl App {
             self.session.prefs.launcher_immersive_layout,
             crate::persist::prefs::ImmersiveLayout::Horizontal
         ) && !self.launcher_state.settings.open
-            && !self.browser.panel.session.is_open()
+            && !self.browser_visible
             && self.launcher_state.replace_confirm.is_none()
             && self.launcher_state.manual_add.is_none()
     }
@@ -2101,7 +2093,7 @@ impl App {
         // Scope flip may CloseStart when USB pads no longer qualify; never opens.
         let ctx = crate::session::ApplyContext {
             home_visible: self.home_visible,
-            managed_app_visible: self.browser_visible || self.launcher_visible,
+            managed_app_visible: self.managed_app_visible(),
             fullscreen: launcher_input::foreground_is_exclusive_fullscreen(),
             now: Instant::now(),
             lightbar_enabled: self.claims.is_enabled(),
@@ -3169,7 +3161,7 @@ impl App {
     }
 
     pub(crate) fn tick_shell_cursor_idle(&mut self, now: Instant) {
-        let shell_visible = self.home_visible || self.browser_visible || self.launcher_visible;
+        let shell_visible = self.shell_visible();
         if !shell_visible || crate::platform::debug_quiet::input_dropped() {
             self.set_shell_cursor_hidden(false);
             return;
@@ -3311,7 +3303,7 @@ impl App {
         }
         crate::controller::hid::diag::diag_info("ui-diag: launcher close");
         self.launcher_visible = false;
-        let last_shell = !self.home_visible && !self.browser_visible && !self.shell_opening;
+        let last_shell = self.is_last_visible_shell(crate::app::shell::ShellScreen::Launcher);
         if self.shell_cursor_hidden && last_shell {
             self.set_shell_cursor_hidden(false);
         }
@@ -3357,7 +3349,7 @@ impl App {
                 .retire_launcher(false)
                 .chain(self.switch_shell_mode(mode));
         }
-        if self.home_visible || self.browser_visible {
+        if self.other_shell_visible(crate::app::shell::ShellScreen::Launcher) {
             return self.retire_launcher(false);
         }
         self.retire_launcher(true).chain(self.hide_shell_window())

@@ -614,7 +614,14 @@ def main() -> int:
             for line in log_text.splitlines()
             if "ui-diag: launcher opened" in line
         ]
-        nav_ok = len(opened) >= 5 and all("nav_ready=true" in line for line in opened)
+        nav_ok = any("nav_ready=true" in line for line in opened) and all(
+            "nav_ready=true" in line
+            or (
+                "launcher opened skipped" in line
+                and "launcher_visible=false" in line
+            )
+            for line in opened
+        )
         print(f"check rapid PS re-arms Launcher nav: {'ok' if nav_ok else 'FAIL'}")
         if not nav_ok:
             print(

@@ -4,7 +4,7 @@
 **When to read:** changing the Browser window, CEF engine, tabs/grid,
 bookmarks, URL editing, page cursor/input, security, the system OSK, or Browser
 packaging/DLC.
-**Owns:** `src/browser/`, `src/ui/browser/`, `src/app/browser.rs`,
+**Owns:** `src/browser/`, `src/ui/browser/`, `src/app/browser/`,
 `src/ui/osk/`, `src/app/osk.rs`, `src/app/actions.rs`, `src/hosted/`
 **Deep detail:** [browser-engine.md](../reference/browser-engine.md),
 [cef-api.md](../reference/cef-api.md)
@@ -43,7 +43,7 @@ packaging/DLC.
 | `src/browser/nav.rs`, `src/browser/keys.rs` | URL funnel; iced → engine key mapping. |
 | `src/ui/browser/grid.rs` | Tabs view geometry, focus/scroll, FLIP/card shell, bookmark strip. |
 | `src/ui/browser/state.rs`, `view.rs` | Panel state, standalone-window rendering, `BrowserMessage`. |
-| `src/app/browser.rs` | `BrowserAppState`, Browser window lifecycle, pad/key/URL routing, tab/grid reducer, engine/session/tab/navigation/event `impl App` methods. |
+| `src/app/browser/` | `BrowserAppState` and Browser-owned `impl App` methods split by responsibility: `mod.rs` (state/hosted/types), `replay.rs` (replay/trace/history), `grid.rs` (grid/tabs/bookmarks/URL), `input.rs` (pad/pointer/key/IME/text), `lifecycle.rs` (window/shell transitions), `install.rs` (engine install/status), `runtime.rs` (session/navigation/engine events). |
 | `src/app/shell.rs` | Shell-level raw-key dispatch (`on_shell_raw_key`) routes Home/Browser/Launcher key handling. |
 | `src/ui/osk/`, `src/app/osk.rs` | System OSK overlay and routing. |
 | `src/app/actions.rs`, `src/hosted/` | Semantic action bindings and the hosted-app contract. |
