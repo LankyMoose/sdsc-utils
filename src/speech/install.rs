@@ -140,6 +140,14 @@ fn download(
     cancel: &AtomicBool,
     progress: &mut impl FnMut(InstallProgress),
 ) -> Result<(), InstallError> {
+    let local_path = url.strip_prefix("file:///").map(PathBuf::from).or_else(|| {
+        let p = PathBuf::from(url);
+        if p.is_file() { Some(p) } else { None }
+    });
+    if let Some(path) = local_path {
+        return copy_local_file(&path, dest, limit_kbps, cancel, progress);
+    }
+
     let response = ureq::get(url)
         .header("User-Agent", "sdsc-utils")
         .config()
@@ -175,6 +183,53 @@ fn download(
         }
         file.write_all(&buf[..n])
             .map_err(|e| InstallError::Failed(format!("download write: {e}")))?;
+        limiter.throttle(n as u64, cancel)?;
+        if last_report.elapsed() >= REPORT_INTERVAL {
+            progress(InstallProgress::Downloading {
+                received,
+                total: expected,
+            });
+            last_report = Instant::now();
+        }
+    }
+    progress(InstallProgress::Downloading {
+        received,
+        total: expected,
+    });
+    Ok(())
+}
+
+fn copy_local_file(
+    src: &Path,
+    dest: &Path,
+    limit_kbps: Arc<AtomicU32>,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(InstallProgress),
+) -> Result<(), InstallError> {
+    let expected = std::fs::metadata(src).ok().map(|m| m.len());
+    progress(InstallProgress::Downloading {
+        received: 0,
+        total: expected,
+    });
+    let mut reader = std::fs::File::open(src)
+        .map_err(|e| InstallError::Failed(format!("open local archive: {e}")))?;
+    let mut file = std::fs::File::create(dest)
+        .map_err(|e| InstallError::Failed(format!("create archive: {e}")))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut limiter = RateLimiter::new(limit_kbps);
+    let mut received = 0u64;
+    let mut last_report = Instant::now();
+    loop {
+        check_cancel(cancel)?;
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| InstallError::Failed(format!("read local archive: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        received += n as u64;
+        file.write_all(&buf[..n])
+            .map_err(|e| InstallError::Failed(format!("write archive: {e}")))?;
         limiter.throttle(n as u64, cancel)?;
         if last_report.elapsed() >= REPORT_INTERVAL {
             progress(InstallProgress::Downloading {

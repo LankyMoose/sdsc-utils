@@ -341,6 +341,12 @@ impl ManagedApp {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeechInstallKind {
+    Runtime,
+    Model,
+}
+
 /// Install/uninstall phases shown by Home. Mirrors the installer's
 /// progress events without coupling `ui` to the CEF-only module (UI-only
 /// builds compile this).
@@ -444,13 +450,15 @@ impl AppAction {
 /// Rows in Home shell settings screen. The download cap is Home policy for
 /// every standalone install, not a Browser-specific option. Auto open is Home
 /// policy too, so it lives here rather than in the Launcher drawer.
-pub const SETTINGS_ROWS: [&str; 6] = [
+pub const SETTINGS_ROWS: [&str; 8] = [
     "Auto open",
     "UI sounds",
     "Volume",
     "Controller haptics",
     "Strength",
     "Download speed",
+    "Speech engine",
+    "Speech model",
 ];
 
 /// Settings row indices used by the view and the App's apply path.
@@ -460,6 +468,8 @@ pub const SETTINGS_VOLUME: usize = 2;
 pub const SETTINGS_HAPTICS: usize = 3;
 pub const SETTINGS_STRENGTH: usize = 4;
 pub const SETTINGS_DOWNLOAD: usize = 5;
+pub const SETTINGS_SPEECH_ENGINE: usize = 6;
+pub const SETTINGS_SPEECH_MODEL: usize = 7;
 
 /// A committed dropdown choice. Kept pure so the App owns applying prefs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,6 +566,12 @@ pub struct State {
     pub engine_managed: bool,
     /// An update is on disk but the old CEF remains loaded until restart.
     pub engine_restart_required: bool,
+    /// Speech dictation runtime/model status (APPDATA DLC).
+    pub speech_runtime_ready: bool,
+    pub speech_model_ready: bool,
+    pub speech_installing: Option<SpeechInstallKind>,
+    pub speech_install_progress: EngineProgress,
+    pub speech_install_error: Option<String>,
     /// Home shell settings screen.
     pub settings_open: bool,
     pub settings_focus: usize,
@@ -619,6 +635,11 @@ impl Default for State {
             engine_update_ready: false,
             engine_managed: false,
             engine_restart_required: false,
+            speech_runtime_ready: false,
+            speech_model_ready: false,
+            speech_installing: None,
+            speech_install_progress: EngineProgress::default(),
+            speech_install_error: None,
             settings_open: false,
             settings_focus: 0,
             settings_menu: None,
@@ -1064,7 +1085,11 @@ impl State {
             SETTINGS_VOLUME => self.sound_enabled,
             SETTINGS_STRENGTH => self.haptics_enabled,
             SETTINGS_DOWNLOAD => self.download_cap_available,
-            SETTINGS_AUTO_OPEN | SETTINGS_SOUNDS | SETTINGS_HAPTICS => true,
+            SETTINGS_AUTO_OPEN
+            | SETTINGS_SOUNDS
+            | SETTINGS_HAPTICS
+            | SETTINGS_SPEECH_ENGINE
+            | SETTINGS_SPEECH_MODEL => true,
             _ => false,
         }
     }
@@ -1125,8 +1150,55 @@ impl State {
             SETTINGS_HAPTICS => (if self.haptics_enabled { "On" } else { "Off" }).to_string(),
             SETTINGS_STRENGTH => format!("{}%", self.haptics_strength),
             SETTINGS_DOWNLOAD => download_limit_label(self.download_limit_kbps),
+            SETTINGS_SPEECH_ENGINE => self.speech_engine_status(),
+            SETTINGS_SPEECH_MODEL => self.speech_model_status(),
             _ => String::new(),
         }
+    }
+
+    pub fn speech_engine_status(&self) -> String {
+        if self.speech_installing == Some(SpeechInstallKind::Runtime) {
+            return self.speech_install_progress.label().to_string();
+        }
+        if self.speech_runtime_ready {
+            "Installed".to_string()
+        } else if let Some(err) = &self.speech_install_error {
+            if self.speech_installing.is_none() {
+                format!("Error: {err}")
+            } else {
+                "Not installed".to_string()
+            }
+        } else {
+            "Not installed".to_string()
+        }
+    }
+
+    pub fn speech_model_status(&self) -> String {
+        if self.speech_installing == Some(SpeechInstallKind::Model) {
+            return self.speech_install_progress.label().to_string();
+        }
+        if self.speech_model_ready {
+            "Installed".to_string()
+        } else if let Some(err) = &self.speech_install_error {
+            if self.speech_installing.is_none() {
+                format!("Error: {err}")
+            } else {
+                "Not installed".to_string()
+            }
+        } else {
+            "Not installed".to_string()
+        }
+    }
+
+    pub fn sync_speech_status(&mut self) {
+        self.speech_runtime_ready = matches!(
+            crate::speech::runtime::runtime_status(),
+            crate::speech::runtime::RuntimeStatus::Ready(_)
+        );
+        self.speech_model_ready = matches!(
+            crate::speech::model::model_status(),
+            crate::speech::model::ModelStatus::Ready(_)
+        );
     }
 
     pub fn set_settings(
@@ -2187,6 +2259,10 @@ fn settings_layout(state: &State) -> Vec<SettingsLayoutItem> {
                 items.push(SettingsLayoutItem::Gap);
                 items.push(SettingsLayoutItem::Section("App installs"));
             }
+            SETTINGS_SPEECH_ENGINE => {
+                items.push(SettingsLayoutItem::Gap);
+                items.push(SettingsLayoutItem::Section("Speech dictation"));
+            }
             _ => {}
         }
         items.push(SettingsLayoutItem::Row(i));
@@ -2264,6 +2340,31 @@ fn settings_menu_overlay_y(state: &State, row: usize, card_h: f32) -> f32 {
     )
 }
 
+fn speech_row_subtitle(default: &str, kind: Option<SpeechInstallKind>, state: &State) -> String {
+    if let Some(active) = state.speech_installing {
+        if kind == Some(active) {
+            let p = &state.speech_install_progress;
+            if let (Some(done), Some(total)) = (
+                p.bytes_total.filter(|t| *t > 0).map(|_| p.bytes_done),
+                p.bytes_total,
+            ) && total > 0
+            {
+                let pct = ((done as f64 / total as f64) * 100.0).round() as u32;
+                return format!("{} {pct}%", p.label());
+            }
+            return p.label().to_string();
+        }
+        return "Another speech install is in progress".to_string();
+    }
+    if let Some(err) = &state.speech_install_error {
+        let err = err.trim();
+        if !err.is_empty() {
+            return format!("{default} - {err}");
+        }
+    }
+    default.to_string()
+}
+
 fn settings_view<'a>(state: &'a State, stage_w: f32, fade: f32) -> Element<'a, HomeMessage> {
     let card_w = (stage_w - 32.0).clamp(340.0, HOME_WIDTH);
     let mut rows = column![].spacing(SETTINGS_ITEM_GAP).width(Fill);
@@ -2307,11 +2408,39 @@ fn settings_view<'a>(state: &'a State, stage_w: f32, fade: f32) -> Element<'a, H
                     ),
                     SETTINGS_DOWNLOAD => settings_selector_row(
                         SETTINGS_ROWS[i],
-                        Some("Applies to apps installed outside the Store"),
+                        Some("Applies to apps installed outside the Store".to_string()),
                         &state.settings_value(i),
                         focused,
                         fade,
                     ),
+                    SETTINGS_SPEECH_ENGINE => {
+                        let subtitle = speech_row_subtitle(
+                            "Local Vosk runtime (no cloud)",
+                            Some(crate::ui::home::SpeechInstallKind::Runtime),
+                            state,
+                        );
+                        settings_selector_row(
+                            SETTINGS_ROWS[i],
+                            Some(subtitle),
+                            &state.settings_value(i),
+                            focused,
+                            fade,
+                        )
+                    }
+                    SETTINGS_SPEECH_MODEL => {
+                        let subtitle = speech_row_subtitle(
+                            "Small English model by default",
+                            Some(crate::ui::home::SpeechInstallKind::Model),
+                            state,
+                        );
+                        settings_selector_row(
+                            SETTINGS_ROWS[i],
+                            Some(subtitle),
+                            &state.settings_value(i),
+                            focused,
+                            fade,
+                        )
+                    }
                     _ => continue,
                 }
             }
@@ -2437,7 +2566,7 @@ fn settings_focus_style(focused: bool, fade: f32) -> impl Fn(&Theme) -> containe
 
 fn settings_row_labels<'a>(
     label: impl Into<String>,
-    helper: Option<&'static str>,
+    helper: Option<String>,
     size: f32,
     fade: f32,
 ) -> Element<'a, HomeMessage> {
@@ -2529,7 +2658,7 @@ fn settings_slider<'a>(percent: u8, fade: f32) -> Element<'a, HomeMessage> {
 
 fn settings_toggle_row<'a>(
     label: &'static str,
-    helper: Option<&'static str>,
+    helper: Option<String>,
     on: bool,
     focused: bool,
     fade: f32,
@@ -2550,7 +2679,7 @@ fn settings_toggle_row<'a>(
 
 fn settings_slider_row<'a>(
     label: &str,
-    helper: Option<&'static str>,
+    helper: Option<String>,
     percent: u8,
     focused: bool,
     fade: f32,
@@ -2580,7 +2709,7 @@ fn settings_slider_row<'a>(
 
 fn settings_selector_row<'a>(
     label: &'static str,
-    helper: Option<&'static str>,
+    helper: Option<String>,
     value: &str,
     focused: bool,
     fade: f32,
@@ -3335,15 +3464,15 @@ mod tests {
         assert!(!state.settings_visible(SETTINGS_DOWNLOAD));
         assert!(state.settings_visible(SETTINGS_STRENGTH));
         state.settings_focus = SETTINGS_STRENGTH;
-        // Last visible row: down is rejected; the hidden cap row is never
-        // entered and movement does not wrap to the top.
+        // Download cap is hidden, but speech rows remain visible below it.
+        assert!(state.settings_move(1).moved());
+        assert_eq!(state.settings_focus, SETTINGS_SPEECH_ENGINE);
+        assert!(state.settings_move(1).moved());
+        assert_eq!(state.settings_focus, SETTINGS_SPEECH_MODEL);
         assert!(!state.settings_move(1).moved());
-        assert_eq!(
-            state.settings_focus, SETTINGS_STRENGTH,
-            "movement clamps below the hidden cap row"
-        );
+        assert_eq!(state.settings_focus, SETTINGS_SPEECH_MODEL);
         assert!(state.settings_move(-1).moved());
-        assert_eq!(state.settings_focus, SETTINGS_HAPTICS);
+        assert_eq!(state.settings_focus, SETTINGS_SPEECH_ENGINE);
     }
 
     #[test]
