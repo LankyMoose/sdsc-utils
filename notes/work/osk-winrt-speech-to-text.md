@@ -1,6 +1,6 @@
 # OSK WinRT speech-to-text
 
-**Status:** proposed · **Last verified:** 2026-12-03
+**Status:** in progress · **Last verified:** 2026-12-04
 **When to read:** adding controller-driven dictation/speech-to-text to the system OSK, or evaluating Windows-native STT options.
 **Contracts:** [browser.md](../agent/browser.md), [shell.md](../agent/shell.md), [navigation.md](../agent/navigation.md), [testing.md](../agent/testing.md)
 
@@ -24,6 +24,13 @@ primary path.
 This is the best native fit for the current app: Windows-first, already using
 the `windows` crate, no telemetry/local-data posture, and an OSK that is a
 no-activate overlay.
+
+## Current progress
+
+- Landed on `browser/osk-stt`: OSK Mic bottom-row key + toggle, dictation status UI, app speech event wiring, platform speech module, and bulk CEF IME commit for multi-char browser page text.
+- Windows `Windows.Media.SpeechRecognition` continuous backend compiles behind `cfg(windows)`; emits hypothesis/result/error/stopped events. Real-device QA still needed.
+- Added microphone `DeviceCapability` to `packaging/AppxManifest.xml`.
+- Remaining: real-device/permission/error QA, hypothesis display policy, OSK QA script updates, contract/doc updates when behavior lands, full CI.
 
 ## Dependencies / prerequisites
 

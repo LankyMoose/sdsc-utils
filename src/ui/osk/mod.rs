@@ -282,4 +282,22 @@ mod tests {
         state.open("Browser page");
         let _ = view(&state);
     }
+
+    #[test]
+    fn dictation_state_resets_on_close() {
+        let mut state = OskState::new();
+        state.open("Browser page");
+        state.dictation = DictationStatus::Listening;
+        state.close();
+        assert_eq!(state.dictation, DictationStatus::Idle);
+    }
+
+    #[test]
+    fn mic_key_is_focusable() {
+        let mut state = OskState::new();
+        state.open("Browser page");
+        // Bottom row: Layer, Mic, Space, Backspace, Enter, Close
+        state.qwerty.focus = state.qwerty.key_count() - 5;
+        assert_eq!(state.key(), OskKey::Mic);
+    }
 }
