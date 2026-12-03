@@ -29,6 +29,7 @@ no-activate overlay.
 
 - Landed on `browser/osk-stt`: OSK Mic bottom-row key + toggle, dictation status UI, app speech event wiring, platform speech module, and bulk CEF IME commit for multi-char browser page text.
 - Windows `Windows.Media.SpeechRecognition` continuous backend compiles behind `cfg(windows)`; emits hypothesis/result/error/stopped events. Real-device QA still needed.
+- Debug/CI mock: `SDSC_MOCK_STT_TEXT` (optional `SDSC_MOCK_STT_DELAY_MS`, `SDSC_MOCK_STT_ERROR`) makes `platform::speech::start()` emit a deterministic mock session; debug replay `osk.dictation` injects events at app level. No VB-CABLE/virtual mic driver needed for CI.
 - Added microphone `DeviceCapability` to `packaging/AppxManifest.xml`.
 - Remaining: real-device/permission/error QA, hypothesis display policy, OSK QA script updates, contract/doc updates when behavior lands, full CI.
 

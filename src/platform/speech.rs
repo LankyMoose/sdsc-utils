@@ -4,7 +4,7 @@
 //! Other platforms report unavailable. Events are delivered as a stream so the
 //! app can map them into iced messages without blocking the UI.
 
-use iced::futures::{SinkExt, Stream};
+use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::stream;
 use std::pin::Pin;
 
@@ -50,6 +50,10 @@ pub type SpeechStream = Pin<Box<dyn Stream<Item = SpeechEvent> + Send>>;
 /// Start dictation. Returns a handle to stop it and a stream of events.
 /// The stream ends after `Stopped` or a terminal error.
 pub fn start() -> (SpeechHandle, SpeechStream) {
+    #[cfg(debug_assertions)]
+    if let Some(mock) = mock_from_env() {
+        return mock;
+    }
     #[cfg(windows)]
     {
         start_windows()
@@ -58,6 +62,63 @@ pub fn start() -> (SpeechHandle, SpeechStream) {
     {
         start_unavailable("speech recognition is not available on this platform")
     }
+}
+
+#[cfg(debug_assertions)]
+fn mock_from_env() -> Option<(SpeechHandle, SpeechStream)> {
+    let text = std::env::var("SDSC_MOCK_STT_TEXT").ok()?;
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    let delay_ms = std::env::var("SDSC_MOCK_STT_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(250);
+    let error = std::env::var("SDSC_MOCK_STT_ERROR").ok().and_then(|v| {
+        let v = v.trim().to_string();
+        (!v.is_empty()).then_some(v)
+    });
+
+    let (mut stop_tx, mut stop_rx) = iced::futures::channel::mpsc::channel::<()>(1);
+    let handle = SpeechHandle {
+        stop: Some(Box::new(move || {
+            let _ = stop_tx.try_send(());
+        })),
+    };
+    let stream = stream::channel(8, async move |mut output| {
+        let _ = output.send(SpeechEvent::Started).await;
+        let mut delay = Box::pin(iced::futures::FutureExt::fuse(async_std_like_sleep(
+            delay_ms,
+        )));
+        let mut stop = Box::pin(iced::futures::FutureExt::fuse(stop_rx.next()));
+        iced::futures::select! {
+            _ = delay => {}
+            _ = stop => {
+                let _ = output.send(SpeechEvent::Stopped).await;
+                return;
+            }
+        }
+        if let Some(err) = error {
+            let _ = output.send(SpeechEvent::Error(err)).await;
+        } else {
+            let _ = output.send(SpeechEvent::Result(text)).await;
+        }
+        let _ = output.send(SpeechEvent::Stopped).await;
+    });
+    Some((handle, Box::pin(stream)))
+}
+
+#[cfg(debug_assertions)]
+async fn async_std_like_sleep(ms: u64) {
+    // iced runs on tokio in this app; tokio time is available through
+    // the runtime. Use a simple async timer via iced's futures compat.
+    let (tx, rx) = iced::futures::channel::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
 }
 
 #[allow(dead_code)]
