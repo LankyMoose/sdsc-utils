@@ -260,8 +260,8 @@ fn run_windows_recognizer(
     use windows::Media::SpeechRecognition::{
         SpeechContinuousRecognitionCompletedEventArgs,
         SpeechContinuousRecognitionResultGeneratedEventArgs, SpeechContinuousRecognitionSession,
-        SpeechRecognitionHypothesisGeneratedEventArgs, SpeechRecognitionResultStatus,
-        SpeechRecognizer, SpeechRecognizerStateChangedEventArgs,
+        SpeechRecognitionHypothesisGeneratedEventArgs, SpeechRecognitionQualityDegradingEventArgs,
+        SpeechRecognitionResultStatus, SpeechRecognizer, SpeechRecognizerStateChangedEventArgs,
     };
 
     // Initialize MTA on this worker thread. SpeechRecognizer/WinRT async ops
@@ -270,6 +270,20 @@ fn run_windows_recognizer(
         let _ = windows::Win32::System::Com::CoInitializeEx(
             None,
             windows::Win32::System::Com::COINIT_MULTITHREADED,
+        );
+    }
+
+    let packaged = crate::platform::packaged::is_packaged();
+    crate::platform::trace::event(
+        crate::platform::trace::Lane::Platform,
+        "osk.dictation.package_identity",
+    )
+    .field("packaged", packaged)
+    .emit();
+    if !packaged {
+        return Err(
+            "Speech recognition requires MSIX package identity (packaged or sparse package). Unpackaged dev builds may start capture but receive no recognition results."
+                .to_string(),
         );
     }
 
@@ -311,6 +325,27 @@ fn run_windows_recognizer(
                 Ok(())
             }))
             .map_err(|e| format!("state handler failed: {e}"))?;
+    }
+
+    // Quality degradation helps diagnose silent/no-result sessions.
+    {
+        recognizer
+            .RecognitionQualityDegrading(&TypedEventHandler::<
+                SpeechRecognizer,
+                SpeechRecognitionQualityDegradingEventArgs,
+            >::new(move |_sender, args| {
+                if let Some(args) = args.as_ref() {
+                    let problem = args.Problem().ok();
+                    crate::platform::trace::event(
+                        crate::platform::trace::Lane::Platform,
+                        "osk.dictation.quality_degrading",
+                    )
+                    .field("problem", format!("{problem:?}"))
+                    .emit();
+                }
+                Ok(())
+            }))
+            .map_err(|e| format!("quality handler failed: {e}"))?;
     }
 
     // Hypothesis events: UI status only, never committed.
