@@ -54,11 +54,15 @@ pub fn start() -> (SpeechHandle, SpeechStream) {
     if let Some(mock) = mock_from_env() {
         return mock;
     }
-    #[cfg(windows)]
+    #[cfg(feature = "speech-vosk")]
+    {
+        start_vosk()
+    }
+    #[cfg(all(windows, not(feature = "speech-vosk")))]
     {
         start_windows()
     }
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(feature = "speech-vosk")))]
     {
         start_unavailable("speech recognition is not available on this platform")
     }
@@ -131,11 +135,248 @@ fn start_unavailable(reason: &str) -> (SpeechHandle, SpeechStream) {
     (SpeechHandle { stop: None }, Box::pin(stream))
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "speech-vosk")))]
 static PREV_SPEECH_WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
     std::sync::Mutex::new(None);
 
-#[cfg(windows)]
+#[cfg(feature = "speech-vosk")]
+fn start_vosk() -> (SpeechHandle, SpeechStream) {
+    use iced::futures::channel::mpsc as iced_mpsc;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let model_path = std::env::var("SDSC_VOSK_MODEL_PATH")
+        .ok()
+        .unwrap_or_default();
+    let model_path = model_path.trim().to_string();
+    if model_path.is_empty() {
+        return start_unavailable(
+            "Vosk model path not set. Set SDSC_VOSK_MODEL_PATH to a Vosk model directory.",
+        );
+    }
+    let model_path = std::path::PathBuf::from(model_path);
+    if !model_path.exists() {
+        return start_unavailable(&format!("Vosk model not found: {}", model_path.display()));
+    }
+
+    let (event_tx, mut event_rx) = iced_mpsc::unbounded::<SpeechEvent>();
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop_flag);
+
+    let worker = std::thread::Builder::new()
+        .name("sdsc-osk-vosk".into())
+        .spawn(move || {
+            if let Err(err) = run_vosk_recognizer(event_tx.clone(), thread_stop, model_path) {
+                let _ = event_tx.unbounded_send(SpeechEvent::Error(err));
+            }
+            let _ = event_tx.unbounded_send(SpeechEvent::Stopped);
+        });
+
+    let stop_flag_for_handle = Arc::clone(&stop_flag);
+    let handle = SpeechHandle {
+        stop: Some(Box::new(move || {
+            stop_flag_for_handle.store(true, Ordering::SeqCst);
+        })),
+    };
+
+    let stream = stream::channel(32, async move |mut output| {
+        while let Some(event) = event_rx.next().await {
+            let terminal = matches!(event, SpeechEvent::Stopped);
+            let _ = output.send(event).await;
+            if terminal {
+                break;
+            }
+        }
+        stop_flag.store(true, Ordering::SeqCst);
+        drop(worker);
+    });
+
+    (handle, Box::pin(stream))
+}
+
+#[cfg(feature = "speech-vosk")]
+fn run_vosk_recognizer(
+    event_tx: iced::futures::channel::mpsc::UnboundedSender<SpeechEvent>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    model_path: std::path::PathBuf,
+) -> Result<(), String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    use vosk::{Model, Recognizer};
+
+    let model = Model::new(model_path.to_string_lossy().as_ref())
+        .ok_or_else(|| format!("failed to load Vosk model from {}", model_path.display()))?;
+
+    let host = cpal::default_host();
+    let device = host
+        .default_input_device()
+        .ok_or_else(|| "no default input device found".to_string())?;
+    let config = device
+        .default_input_config()
+        .map_err(|e| format!("default input config failed: {e}"))?;
+    let sample_rate = config.sample_rate().0 as f32;
+    let channels = config.channels();
+
+    let mut recognizer = Recognizer::new(&model, sample_rate)
+        .ok_or_else(|| "failed to create Vosk recognizer".to_string())?;
+    recognizer.set_words(true);
+    recognizer.set_partial_words(true);
+
+    let recognizer = Arc::new(Mutex::new(recognizer));
+    let tx = event_tx.clone();
+    let err_tx = event_tx.clone();
+    let rec = Arc::clone(&recognizer);
+    let last_partial = Arc::new(Mutex::new(String::new()));
+    let last_partial_cb = Arc::clone(&last_partial);
+
+    let err_fn = move |err| {
+        let _ = err_tx.unbounded_send(SpeechEvent::Error(format!("audio stream error: {err}")));
+    };
+
+    let stream = match config.sample_format() {
+        cpal::SampleFormat::I16 => device.build_input_stream(
+            &config.clone().into(),
+            move |data: &[i16], _| vosk_accept(&rec, &tx, &last_partial_cb, data, channels),
+            err_fn,
+            None,
+        ),
+        cpal::SampleFormat::F32 => {
+            let tx = event_tx.clone();
+            let err_tx = event_tx.clone();
+            let rec = Arc::clone(&recognizer);
+            let last_partial_cb = Arc::clone(&last_partial);
+            let err_fn = move |err| {
+                let _ =
+                    err_tx.unbounded_send(SpeechEvent::Error(format!("audio stream error: {err}")));
+            };
+            device.build_input_stream(
+                &config.clone().into(),
+                move |data: &[f32], _| {
+                    let data: Vec<i16> = data
+                        .iter()
+                        .map(|v| (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
+                        .collect();
+                    vosk_accept(&rec, &tx, &last_partial_cb, &data, channels)
+                },
+                err_fn,
+                None,
+            )
+        }
+        cpal::SampleFormat::I32 => {
+            let tx = event_tx.clone();
+            let err_tx = event_tx.clone();
+            let rec = Arc::clone(&recognizer);
+            let last_partial_cb = Arc::clone(&last_partial);
+            let err_fn = move |err| {
+                let _ =
+                    err_tx.unbounded_send(SpeechEvent::Error(format!("audio stream error: {err}")));
+            };
+            device.build_input_stream(
+                &config.clone().into(),
+                move |data: &[i32], _| {
+                    let data: Vec<i16> = data.iter().map(|v| (*v >> 16) as i16).collect();
+                    vosk_accept(&rec, &tx, &last_partial_cb, &data, channels)
+                },
+                err_fn,
+                None,
+            )
+        }
+        other => return Err(format!("unsupported audio sample format: {other:?}")),
+    }
+    .map_err(|e| format!("failed to build input stream: {e}"))?;
+
+    stream
+        .play()
+        .map_err(|e| format!("failed to start input stream: {e}"))?;
+    let _ = event_tx.unbounded_send(SpeechEvent::Started);
+
+    while !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    drop(stream);
+
+    if let Ok(mut rec) = recognizer.lock() {
+        let final_result = rec.final_result();
+        if let Some(text) = vosk_result_text(&final_result)
+            && !text.trim().is_empty()
+        {
+            let _ = event_tx.unbounded_send(SpeechEvent::Result(text));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(feature = "speech-vosk")]
+fn vosk_accept(
+    recognizer: &std::sync::Arc<std::sync::Mutex<vosk::Recognizer>>,
+    tx: &iced::futures::channel::mpsc::UnboundedSender<SpeechEvent>,
+    last_partial: &std::sync::Arc<std::sync::Mutex<String>>,
+    data: &[i16],
+    channels: u16,
+) {
+    let mono: Vec<i16> = if channels <= 1 {
+        data.to_vec()
+    } else {
+        let ch = channels as usize;
+        data.chunks_exact(ch)
+            .map(|frame| {
+                let sum: i32 = frame.iter().map(|s| *s as i32).sum();
+                (sum / ch as i32) as i16
+            })
+            .collect()
+    };
+
+    let Ok(mut rec) = recognizer.lock() else {
+        return;
+    };
+    let state = rec.accept_waveform(&mono);
+    match state {
+        Ok(vosk::DecodingState::Running) => {
+            let partial = rec.partial_result();
+            let text = partial.partial.to_string();
+            if !text.trim().is_empty() {
+                let mut last = last_partial.lock().unwrap_or_else(|e| e.into_inner());
+                if *last != text {
+                    *last = text.clone();
+                    let _ = tx.unbounded_send(SpeechEvent::Hypothesis(text));
+                }
+            }
+        }
+        Ok(vosk::DecodingState::Finalized) => {
+            if let Some(text) = vosk_complete_result_text(&rec.result())
+                && !text.trim().is_empty()
+            {
+                if let Ok(mut last) = last_partial.lock() {
+                    last.clear();
+                }
+                let _ = tx.unbounded_send(SpeechEvent::Result(text));
+            }
+        }
+        Ok(vosk::DecodingState::Failed) | Err(_) => {}
+    }
+}
+
+#[cfg(feature = "speech-vosk")]
+fn vosk_result_text(result: &vosk::CompleteResult) -> Option<String> {
+    vosk_complete_result_text(result)
+}
+
+#[cfg(feature = "speech-vosk")]
+fn vosk_complete_result_text(result: &vosk::CompleteResult) -> Option<String> {
+    match result {
+        vosk::CompleteResult::Single(single) => Some(single.text.to_string()),
+        vosk::CompleteResult::Multiple(multi) => {
+            multi.alternatives.first().map(|a| a.text.to_string())
+        }
+    }
+}
+
+#[cfg(all(windows, not(feature = "speech-vosk")))]
 fn start_windows() -> (SpeechHandle, SpeechStream) {
     use iced::futures::StreamExt;
     use iced::futures::channel::mpsc as iced_mpsc;
@@ -205,7 +446,7 @@ fn start_windows() -> (SpeechHandle, SpeechStream) {
     (handle, Box::pin(stream))
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "speech-vosk")))]
 fn request_microphone_access() -> Result<(), String> {
     use windows::Security::Authorization::AppCapabilityAccess::{
         AppCapability, AppCapabilityAccessStatus,
@@ -237,7 +478,7 @@ fn request_microphone_access() -> Result<(), String> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "speech-vosk")))]
 fn map_speech_error(context: &str, err: windows::core::Error) -> String {
     const SPERR_SPEECH_PRIVACY_POLICY_NOT_ACCEPTED: u32 = 0x8004_5509;
     let code = err.code().0 as u32;
@@ -250,7 +491,7 @@ fn map_speech_error(context: &str, err: windows::core::Error) -> String {
     format!("{context}: {err}")
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "speech-vosk")))]
 fn run_windows_recognizer(
     event_tx: iced::futures::channel::mpsc::UnboundedSender<SpeechEvent>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,

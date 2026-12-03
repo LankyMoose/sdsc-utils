@@ -32,6 +32,8 @@ path = "src/bin/gen_msix_logos.rs"
 # never falls back to a reader/text page.
 default = ["cef-engine"]
 cef-engine = ["dep:cef", "dep:adblock", "dep:psl"]
+# Local Vosk speech backend (requires libvosk at link/runtime and a model path).
+speech-vosk = ["dep:vosk", "dep:cpal"]
 # QA builds may point the release-check and engine DLC at a local mock feed.
 # Never enabled in normal release/Store builds.
 qa-feed = []
@@ -76,6 +78,8 @@ adblock = { version = "0.13.6", optional = true, default-features = false, featu
     "full-regex-handling",
 ] }
 psl = { version = "2.1.265", optional = true }
+vosk = { version = "0.3", optional = true }
+cpal = { version = "0.15", optional = true }
 bytemuck = { version = "1", features = ["derive"] }
 cosmic-text = "0.19"
 crc32fast = "1.5.0"
