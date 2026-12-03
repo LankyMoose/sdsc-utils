@@ -9,6 +9,7 @@
 //! `SDSC_MOCK_STT_*` env vars and replay `osk.dictation`.
 
 mod backend;
+pub mod install;
 pub mod model;
 pub mod runtime;
 mod vosk_ffi;
