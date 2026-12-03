@@ -76,7 +76,7 @@ contract is [browser.md](../agent/browser.md).
   per-tab `FrameSlot` texture. The engine viewport is never resized; the card
   aspect is the live page aspect, so content does not reflow or stretch.
 - `src/app/browser.rs` — top-level `BrowserAppState`, window lifecycle,
-  pad/key routing, URL editor (`OskTarget::BrowserUrl`), tab operations, grid
+  pad/key routing, URL editor (Browser URL OSK host), tab operations, grid
   reducer, and `BrowserMessage` reducer. Tab open/switch/close helpers live
   beside the Launcher browser glue (`open_browser_tab`, `activate_browser_tab`,
   `close_browser_tab`).

@@ -50,6 +50,9 @@ the file/token index, then the owning contract.
 | [browser-youtube-snap-clip.md](work/browser-youtube-snap-clip.md) | Open, fix decided: YouTube root-scroller clip drops all snap targets; CDP probe plan. |
 | [browser-security-phase3.md](work/browser-security-phase3.md) | Deferred: cosmetic filtering, list updates, decision UI, safe browsing. |
 | [hot-enumeration-freeze.md](work/hot-enumeration-freeze.md) | Mitigated/latent: second-pad discovery while input is hot. |
+| [osk-winrt-speech-to-text.md](work/osk-winrt-speech-to-text.md) | Proposed: Windows WinRT headless dictation integrated into the system OSK. |
+| [app-launcher-browser-split.md](work/app-launcher-browser-split.md) | Open: separate Browser and Launcher app-layer responsibilities; `launcher.rs` currently contains substantial Browser logic. |
+| [module-placement-cleanup.md](work/module-placement-cleanup.md) | Open: move shell screen types/helpers out of `home.rs` and browser frame primitive out of `ui/launcher/`. |
 | [ui-refresh.md](work/ui-refresh.md) | In progress: remaining popup/Settings/toast restyle phases. |
 
 ## Conventions

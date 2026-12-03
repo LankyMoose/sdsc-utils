@@ -1,22 +1,46 @@
-//! System OSK session: input routing, text-action dispatch, and the topmost
-//! no-activate overlay window. The Browser never owns OSK state or layout.
+//! System OSK session: window/state management and semantic output dispatch.
+//!
+//! The OSK emits semantic output only. Text routing and close policy are
+//! delegated to an [`OskSession`] provided by the consumer at open time; the OSK
+//! and shell orchestration do not know which consumer owns the session.
 
 #[cfg(debug_assertions)]
 use crate::domain::pad::PadSample;
 use crate::domain::pad::{NavAction, OskInputSlot, PadAction, PadButton, PadButtonAction};
 use crate::platform::ui_sound::UiSoundKind;
 use crate::ui::osk::qwerty::OskKey;
-use crate::ui::osk::{Dir, OskMessage, OskState, OskTarget, Output};
+use crate::ui::osk::{Dir, OskMessage, OskState, Output};
 use iced::{Point, Size, Task, window};
 use std::sync::Arc;
 
 use super::{App, Message};
 
+/// Consumer-provided text session. OSK emits semantic output; the session applies
+/// it. Implementations live with the consumer, not in the OSK.
+pub(crate) trait OskSession {
+    fn label(&self) -> &'static str;
+    fn insert_text(&mut self, app: &mut App, text: &str) -> Task<Message>;
+    fn backspace(&mut self, app: &mut App) -> Task<Message>;
+    fn enter(&mut self, app: &mut App) -> Task<Message>;
+    /// Close side effects/policy. Called after OSK state is cleared, before the
+    /// overlay window is hidden. Return a task chained after hide.
+    fn on_close(&mut self, app: &mut App, reason: &str) -> Task<Message> {
+        let _ = (app, reason);
+        Task::none()
+    }
+    /// Escape-key close reason. URL editing uses cancel semantics.
+    fn keyboard_close_reason(&self, _app: &App, _escape: bool) -> &'static str {
+        "keyboard"
+    }
+}
+
 /// System-owned OSK session. `state` is pure UI state; the overlay widget owns
-/// analog polling via the shared slot.
+/// analog polling via the shared slot. Consumer behavior is delegated through
+/// `session`.
 pub struct SystemOsk {
     pub window: Option<window::Id>,
     pub state: OskState,
+    session: Option<Box<dyn OskSession>>,
     pub pending_show: bool,
     pub cover: Option<crate::ui::layout::MonitorCover>,
     pub slot: Arc<OskInputSlot>,
@@ -30,6 +54,7 @@ impl SystemOsk {
         Self {
             window: None,
             state: OskState::new(),
+            session: None,
             pending_show: false,
             cover: None,
             slot,
@@ -39,19 +64,20 @@ impl SystemOsk {
 }
 
 impl App {
-    /// Open the system keyboard for a text host. Called only from the
-    /// first Cross on a page text field (not focus/autofocus).
-    pub(crate) fn request_osk_open(&mut self, target: OskTarget) -> Task<Message> {
+    /// Open the system keyboard for a text session. The session owns routing and
+    /// close policy; OSK only renders and emits semantic output.
+    pub(crate) fn request_osk_open(&mut self, session: Box<dyn OskSession>) -> Task<Message> {
+        let label = session.label();
         if self.osk.state.open {
-            if self.osk.state.target != Some(target) {
-                self.osk.state.target = Some(target);
-            }
+            self.osk.state.host_label = label;
+            self.osk.session = Some(session);
             return self.show_osk_window();
         }
-        self.osk.state.open(target);
+        self.osk.state.open(label);
+        self.osk.session = Some(session);
         self.osk.nav_epoch = self.osk.nav_epoch.wrapping_add(1);
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.open")
-            .field("target", target.label())
+            .field("target", label)
             .field("mode", "qwerty")
             .emit();
         if self.osk.window.is_some() {
@@ -116,51 +142,35 @@ impl App {
         if !self.osk.state.open {
             return Task::none();
         }
-        let target = self.osk.state.target;
+        let target = self.osk.state.host_label;
         self.osk.state.close();
         self.osk.nav_epoch = self.osk.nav_epoch.wrapping_add(1);
-        // Hardware/IME handoff keeps the URL editor alive: the key that closed
-        // the OSK is about to be handled as URL text. Every other close path
-        // (mouse, pad, Home, Browser close) cancels the edit.
-        if target == Some(OskTarget::BrowserUrl) && !matches!(reason, "keyboard" | "ime") {
-            self.browser.panel.cancel_url_edit();
-        }
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.close")
             .field("reason", reason)
+            .field("target", target)
             .emit();
+        let post_hide = self
+            .osk
+            .session
+            .take()
+            .map(|mut session| session.on_close(self, reason))
+            .unwrap_or_else(Task::none);
         let Some(id) = self.osk.window else {
-            return Task::none();
+            return post_hide;
         };
         // Hide, don't destroy: the overlay stays warm for the next text field,
         // and keyboard focus never left the host app in the first place.
         // Must use the raw hide: the OSK was shown with SW_SHOWNOACTIVATE, so
         // winit thinks it is already hidden and `set_mode(Hidden)` no-ops.
         let hide = crate::ui::layout::hide_overlay_without_activate(id);
-        if target == Some(OskTarget::BrowserUrl) {
-            return hide.chain(self.invalidate_browser_window());
-        }
-        hide
-    }
-
-    /// Close only when the OSK is currently targeting `target` (e.g. the page
-    /// text session blurred). Returns the hide task so event-driven callers do
-    /// not drop the raw `ShowWindow(SW_HIDE)` (the window would stay topmost).
-    pub(crate) fn close_osk_if_target(
-        &mut self,
-        target: OskTarget,
-        reason: &'static str,
-    ) -> Task<Message> {
-        if self.osk.state.open && self.osk.state.target == Some(target) {
-            self.close_osk(reason)
-        } else {
-            Task::none()
-        }
+        hide.chain(post_hide)
     }
 
     pub(crate) fn on_osk_window_closed(&mut self, id: window::Id) -> Task<Message> {
         if self.osk.window == Some(id) {
             self.osk.window = None;
             self.osk.pending_show = false;
+            self.osk.session = None;
             self.osk.state.close();
             self.osk.nav_epoch = self.osk.nav_epoch.wrapping_add(1);
         }
@@ -215,7 +225,7 @@ impl App {
     }
 
     /// Keyboard while OSK is open: close first, consume Escape, then hand the
-    /// event to the focused host/app normally.
+    /// event to the focused host/app normally. Session owns close/handoff policy.
     pub(crate) fn on_osk_key(
         &mut self,
         id: window::Id,
@@ -225,14 +235,12 @@ impl App {
             raw.key,
             iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
         );
-        // Escape while the URL well owns the keyboard cancels the edit, not
-        // just the overlay; page-text OSK keeps the existing consume-and-close
-        // hand-off.
-        let reason = if escape && self.browser.panel.url_editing {
-            "url_cancel"
-        } else {
-            "keyboard"
-        };
+        let reason = self
+            .osk
+            .session
+            .as_ref()
+            .map(|session| session.keyboard_close_reason(self, escape))
+            .unwrap_or("keyboard");
         let close = self.close_osk(reason);
         if escape {
             return close;
@@ -305,74 +313,40 @@ impl App {
     }
 
     fn apply_osk_text(&mut self, text: &str) -> Task<Message> {
-        let target = self.osk.state.target;
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.text")
-            .field("target", target.map(OskTarget::label))
+            .field("target", self.osk.state.host_label)
             .field("text", text)
             .emit();
-        match target {
-            Some(OskTarget::BrowserPage) => self.browser_text_insert(text),
-            Some(OskTarget::BrowserUrl) => {
-                self.browser.panel.url_edit_insert(text);
-                return self.invalidate_browser_window();
-            }
-            Some(OskTarget::LauncherManualTitle) => {
-                if let Some(draft) = self.launcher_state.manual_add.as_mut() {
-                    draft.title.push_str(text);
-                }
-            }
-            Some(OskTarget::LauncherManualArgs) => {
-                if let Some(draft) = self.launcher_state.manual_add.as_mut() {
-                    draft.args.push_str(text);
-                }
-            }
-            None => {}
-        }
-        Task::none()
+        let Some(mut session) = self.osk.session.take() else {
+            return Task::none();
+        };
+        let task = session.insert_text(self, text);
+        self.osk.session = Some(session);
+        task
     }
 
     fn apply_osk_backspace(&mut self) -> Task<Message> {
-        let target = self.osk.state.target;
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.backspace")
-            .field("target", target.map(OskTarget::label))
+            .field("target", self.osk.state.host_label)
             .emit();
-        match target {
-            Some(OskTarget::BrowserPage) => self.browser_text_backspace(),
-            Some(OskTarget::BrowserUrl) => {
-                self.browser.panel.url_edit_backspace();
-                return self.invalidate_browser_window();
-            }
-            Some(OskTarget::LauncherManualTitle) => {
-                if let Some(draft) = self.launcher_state.manual_add.as_mut() {
-                    draft.title.pop();
-                }
-            }
-            Some(OskTarget::LauncherManualArgs) => {
-                if let Some(draft) = self.launcher_state.manual_add.as_mut() {
-                    draft.args.pop();
-                }
-            }
-            None => {}
-        }
-        Task::none()
+        let Some(mut session) = self.osk.session.take() else {
+            return Task::none();
+        };
+        let task = session.backspace(self);
+        self.osk.session = Some(session);
+        task
     }
 
     fn apply_osk_enter(&mut self) -> Task<Message> {
-        let target = self.osk.state.target;
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.enter")
-            .field("target", target.map(OskTarget::label))
+            .field("target", self.osk.state.host_label)
             .emit();
-        match target {
-            Some(OskTarget::BrowserPage) => {
-                self.browser_text_enter();
-                Task::none()
-            }
-            Some(OskTarget::BrowserUrl) => self.commit_browser_url_edit(),
-            Some(OskTarget::LauncherManualTitle) | Some(OskTarget::LauncherManualArgs) => {
-                self.confirm_manual_add()
-            }
-            None => Task::none(),
-        }
+        let Some(mut session) = self.osk.session.take() else {
+            return Task::none();
+        };
+        let task = session.enter(self);
+        self.osk.session = Some(session);
+        task
     }
 
     /// Debug replay: directional pad press. Routes the manual-shortcut form,

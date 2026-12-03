@@ -46,6 +46,160 @@ impl EngineStatus {
     }
 }
 
+/// Browser v0 hosted-action adapter.
+///
+/// The OS owns binding validation and dispatch; Browser owns spec building,
+/// enabled-state, and action execution.
+pub(crate) struct BrowserHostedActions;
+
+impl BrowserHostedActions {
+    pub(crate) fn spec_for_panel(
+        panel: &crate::ui::browser::BrowserPanel,
+    ) -> crate::hosted::AppSpec {
+        crate::hosted::AppSpec {
+            contract: crate::hosted::CONTRACT_VERSION,
+            manifest: crate::hosted::Manifest {
+                id: crate::hosted::AppId::new("browser"),
+                name: "Browser".to_string(),
+                icon: None,
+                version: crate::platform::app_meta::PKG_VERSION.to_string(),
+                capabilities: crate::hosted::Capabilities {
+                    native_surface: true,
+                    semantic_actions: true,
+                    text_session: true,
+                },
+            },
+            surface: crate::hosted::SurfaceSpec {
+                id: "page".to_string(),
+                kind: crate::hosted::SurfaceKind::Native,
+                label: "Page".to_string(),
+            },
+            actions: vec![
+                crate::hosted::ActionSpec {
+                    id: "back".to_string(),
+                    label: "Back".to_string(),
+                    enabled: panel.can_go_back(),
+                },
+                crate::hosted::ActionSpec {
+                    id: "forward".to_string(),
+                    label: "Forward".to_string(),
+                    enabled: panel.can_go_forward(),
+                },
+                crate::hosted::ActionSpec {
+                    id: "reload".to_string(),
+                    label: "Reload".to_string(),
+                    enabled: !panel.session.url().is_empty(),
+                },
+            ],
+            text_session: if panel.text_session_active {
+                crate::hosted::TextSessionState::Active
+            } else {
+                crate::hosted::TextSessionState::Inactive
+            },
+            lifecycle: crate::hosted::LifecycleSpec { os_owned: true },
+        }
+    }
+}
+
+impl crate::app::actions::HostedApp for BrowserHostedActions {
+    fn app_id(&self) -> &'static str {
+        "browser"
+    }
+
+    fn bindings(&self) -> &'static [crate::app::actions::ActionBinding] {
+        const BINDINGS: [crate::app::actions::ActionBinding; 3] = [
+            crate::app::actions::ActionBinding {
+                button: crate::domain::pad::PadButton::L1,
+                action: "back",
+            },
+            crate::app::actions::ActionBinding {
+                button: crate::domain::pad::PadButton::R1,
+                action: "forward",
+            },
+            crate::app::actions::ActionBinding {
+                button: crate::domain::pad::PadButton::Options,
+                action: "reload",
+            },
+        ];
+        &BINDINGS
+    }
+
+    fn spec(&self, app: &super::App) -> crate::hosted::AppSpec {
+        Self::spec_for_panel(&app.browser.panel)
+    }
+
+    fn invoke(&self, app: &mut super::App, action: &str) -> iced::Task<super::Message> {
+        match action {
+            "back" => app.on_browser_go_back(),
+            "forward" => app.on_browser_go_forward(),
+            "reload" => app.on_browser_reload(),
+            _ => iced::Task::none(),
+        }
+    }
+}
+
+/// OSK text session for Browser page content.
+pub(crate) struct BrowserPageOskSession;
+
+impl crate::app::osk::OskSession for BrowserPageOskSession {
+    fn label(&self) -> &'static str {
+        crate::ui::osk::LABEL_BROWSER_PAGE
+    }
+
+    fn insert_text(&mut self, app: &mut super::App, text: &str) -> iced::Task<super::Message> {
+        app.browser_text_insert(text);
+        iced::Task::none()
+    }
+
+    fn backspace(&mut self, app: &mut super::App) -> iced::Task<super::Message> {
+        app.browser_text_backspace();
+        iced::Task::none()
+    }
+
+    fn enter(&mut self, app: &mut super::App) -> iced::Task<super::Message> {
+        app.browser_text_enter();
+        iced::Task::none()
+    }
+}
+
+/// OSK text session for the Browser URL well.
+pub(crate) struct BrowserUrlOskSession;
+
+impl crate::app::osk::OskSession for BrowserUrlOskSession {
+    fn label(&self) -> &'static str {
+        crate::ui::osk::LABEL_BROWSER_URL
+    }
+
+    fn insert_text(&mut self, app: &mut super::App, text: &str) -> iced::Task<super::Message> {
+        app.browser.panel.url_edit_insert(text);
+        app.invalidate_browser_window()
+    }
+
+    fn backspace(&mut self, app: &mut super::App) -> iced::Task<super::Message> {
+        app.browser.panel.url_edit_backspace();
+        app.invalidate_browser_window()
+    }
+
+    fn enter(&mut self, app: &mut super::App) -> iced::Task<super::Message> {
+        app.commit_browser_url_edit()
+    }
+
+    fn on_close(&mut self, app: &mut super::App, reason: &str) -> iced::Task<super::Message> {
+        if !matches!(reason, "keyboard" | "ime") {
+            app.browser.panel.cancel_url_edit();
+        }
+        app.invalidate_browser_window()
+    }
+
+    fn keyboard_close_reason(&self, app: &super::App, escape: bool) -> &'static str {
+        if escape && app.browser.panel.url_editing {
+            "url_cancel"
+        } else {
+            "keyboard"
+        }
+    }
+}
+
 /// EWMA sample used to render a stable live throughput while bytes move.
 #[cfg(feature = "cef-engine")]
 #[derive(Debug, Clone, Copy)]
@@ -1270,7 +1424,7 @@ impl super::App {
             // OSK input uses the shared D-pad replay path; there is no
             // split-stick/trigger surface to synthesize.
             #[cfg(debug_assertions)]
-            "osk.open" => self.request_osk_open(crate::ui::osk::OskTarget::BrowserPage),
+            "osk.open" => self.request_osk_open(Box::new(BrowserPageOskSession)),
             #[cfg(debug_assertions)]
             "osk.close" => self.close_osk("replay"),
             "history.back" | "history.forward" => {
@@ -3456,7 +3610,8 @@ impl super::App {
             tick.action = Some(action);
             tick.action_pad = Some(pad);
         }
-        let semantic = self.hosted_action_for_tap(tap_actions);
+        let hosted_actions = BrowserHostedActions;
+        let semantic = crate::app::actions::resolve_tap(&hosted_actions, tap_actions);
         self.set_haptic_pad_from_id(
             tick.action_pad
                 .as_ref()
@@ -3482,7 +3637,7 @@ impl super::App {
                 Task::none()
             };
             let action = if let Some(invoked) = semantic {
-                self.invoke_hosted_action(invoked)
+                crate::app::actions::invoke(&hosted_actions, self, invoked)
             } else {
                 match tick.action {
                     Some(NavAction::Up) => {
@@ -3531,7 +3686,7 @@ impl super::App {
         } else {
             // Reader fallback: D-pad scrolls text, Cross restores the page.
             if let Some(invoked) = semantic {
-                return self.invoke_hosted_action(invoked);
+                return crate::app::actions::invoke(&hosted_actions, self, invoked);
             }
             match tick.action {
                 Some(NavAction::Up) | Some(NavAction::Left) => {
@@ -3687,7 +3842,7 @@ impl super::App {
             return self.commit_browser_url_edit();
         }
         self.browser.panel.start_url_edit();
-        self.request_osk_open(crate::ui::osk::OskTarget::BrowserUrl)
+        self.request_osk_open(Box::new(BrowserUrlOskSession))
     }
 
     /// Commit the URL draft through the same navigate funnel as page links.
@@ -3696,10 +3851,9 @@ impl super::App {
             return Task::none();
         }
         let draft = self.browser.panel.url_draft.trim().to_string();
+        let osk_for_url = self.osk.state.open && self.browser.panel.url_editing;
         self.browser.panel.cancel_url_edit();
-        let close = if self.osk.state.open
-            && self.osk.state.target == Some(crate::ui::osk::OskTarget::BrowserUrl)
-        {
+        let close = if osk_for_url {
             self.close_osk("url_commit")
         } else {
             Task::none()
@@ -3721,9 +3875,7 @@ impl super::App {
 
     /// Cancel URL editing and dismiss the OSK when it belongs to the URL well.
     pub(crate) fn cancel_browser_url_edit(&mut self) -> Task<Message> {
-        if self.osk.state.open
-            && self.osk.state.target == Some(crate::ui::osk::OskTarget::BrowserUrl)
-        {
+        if self.osk.state.open && self.browser.panel.url_editing {
             return self.close_osk("url_cancel");
         }
         self.browser.panel.cancel_url_edit();
@@ -4978,5 +5130,38 @@ mod tests {
             cues(&panel, TabId(999)),
             Vec::<crate::domain::navigation::NavCue>::new()
         );
+    }
+
+    #[test]
+    fn browser_hosted_bindings_resolve_through_generic_seam() {
+        let handler = BrowserHostedActions;
+        let resolve = |button| {
+            crate::app::actions::resolve_tap(&handler, &[tap(button)]).map(|inv| inv.action)
+        };
+        assert_eq!(resolve(PadButton::L1), Some("back".to_string()));
+        assert_eq!(resolve(PadButton::R1), Some("forward".to_string()));
+        assert_eq!(resolve(PadButton::Options), Some("reload".to_string()));
+        assert_eq!(resolve(PadButton::Cross), None);
+        assert_eq!(resolve(PadButton::Square), None);
+    }
+
+    #[test]
+    fn browser_hosted_spec_reports_enabled_state() {
+        let mut panel = BrowserPanel::default();
+        panel
+            .session
+            .begin_load("https://example.test/".to_string());
+        let spec = BrowserHostedActions::spec_for_panel(&panel);
+        assert_eq!(spec.manifest.id.as_str(), "browser");
+        assert!(!spec.action_enabled("back"));
+        assert!(!spec.action_enabled("forward"));
+        assert!(spec.action_enabled("reload"));
+
+        panel.text_session_active = true;
+        panel.last_engine_can = Some((true, false));
+        let spec = BrowserHostedActions::spec_for_panel(&panel);
+        assert!(spec.action_enabled("back"));
+        assert!(!spec.action_enabled("forward"));
+        assert_eq!(spec.text_session, crate::hosted::TextSessionState::Active);
     }
 }

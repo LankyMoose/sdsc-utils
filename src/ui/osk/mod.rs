@@ -10,32 +10,17 @@ pub mod surface;
 pub use qwerty::OskKey;
 pub use surface::surface;
 
+/// Display labels for OSK text hosts (consumers provide these when opening).
+pub const LABEL_BROWSER_PAGE: &str = "Browser page";
+pub const LABEL_BROWSER_URL: &str = "Browser URL";
+pub const LABEL_LAUNCHER_MANUAL_TITLE: &str = "Shortcut title";
+pub const LABEL_LAUNCHER_MANUAL_ARGS: &str = "Shortcut arguments";
+
 use crate::domain::pad::{NavAction, PadId};
 use crate::ui::theme;
 use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Element, Fill, Length};
 use qwerty::QwertyKeyboard;
-
-/// Text host currently owning the keyboard. The Browser is an in-process host
-/// in v0; Launcher Settings is the system-app proof host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OskTarget {
-    BrowserPage,
-    BrowserUrl,
-    LauncherManualTitle,
-    LauncherManualArgs,
-}
-
-impl OskTarget {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::BrowserPage => "Browser page",
-            Self::BrowserUrl => "Browser URL",
-            Self::LauncherManualTitle => "Shortcut title",
-            Self::LauncherManualArgs => "Shortcut arguments",
-        }
-    }
-}
 
 /// Shared key layer for the QWERTY keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -71,10 +56,15 @@ pub enum OskMessage {
 }
 
 /// System-owned OSK UI state. No Browser or app dependencies.
+///
+/// The OSK renders and emits semantic key output; it does not know which host
+/// consumes that output. The app owns host routing and close/handoff policy.
 #[derive(Debug, Clone)]
 pub struct OskState {
     pub open: bool,
-    pub target: Option<OskTarget>,
+    /// Display label for the active text host (e.g. "Browser page"). Empty when
+    /// closed.
+    pub host_label: &'static str,
     pub qwerty: QwertyKeyboard,
 }
 
@@ -82,20 +72,20 @@ impl OskState {
     pub fn new() -> Self {
         Self {
             open: false,
-            target: None,
+            host_label: "",
             qwerty: QwertyKeyboard::new(),
         }
     }
 
-    pub fn open(&mut self, target: OskTarget) {
+    pub fn open(&mut self, host_label: &'static str) {
         self.open = true;
-        self.target = Some(target);
+        self.host_label = host_label;
         self.reset();
     }
 
     pub fn close(&mut self) {
         self.open = false;
-        self.target = None;
+        self.host_label = "";
         self.reset();
     }
 
@@ -136,9 +126,13 @@ pub fn view(state: &OskState) -> Element<'static, OskMessage> {
     let header = row![
         text("Controller keyboard").size(15.0).color(theme::INK),
         space().width(Fill),
-        text(state.target.map(OskTarget::label).unwrap_or("Text"))
-            .size(12.0)
-            .color(theme::MUTED),
+        text(if state.host_label.is_empty() {
+            "Text"
+        } else {
+            state.host_label
+        })
+        .size(12.0)
+        .color(theme::MUTED),
         text(" · ").size(12.0).color(theme::DIM),
         text("QWERTY").size(12.0).color(theme::MUTED),
     ]
@@ -219,21 +213,21 @@ mod tests {
     #[test]
     fn open_close_resets_focus() {
         let mut state = OskState::new();
-        state.open(OskTarget::BrowserPage);
+        state.open("Browser page");
         assert!(state.open);
-        assert_eq!(state.target, Some(OskTarget::BrowserPage));
+        assert_eq!(state.host_label, "Browser page");
         state.move_focus(Dir::Right);
         assert_eq!(state.key(), OskKey::Char('w'));
         state.close();
         assert!(!state.open);
-        assert_eq!(state.target, None);
+        assert_eq!(state.host_label, "");
         assert_eq!(state.key(), OskKey::Char('q'));
     }
 
     #[test]
     fn layer_toggles_and_focus_stays_in_range() {
         let mut state = OskState::new();
-        state.open(OskTarget::BrowserPage);
+        state.open("Browser page");
         state.move_focus(Dir::Down);
         assert_eq!(state.key(), OskKey::Char('a'));
         state.toggle_layer();
@@ -245,7 +239,7 @@ mod tests {
     #[test]
     fn view_composes() {
         let mut state = OskState::new();
-        state.open(OskTarget::BrowserPage);
+        state.open("Browser page");
         let _ = view(&state);
     }
 }

@@ -1,6 +1,6 @@
 # Browser — current contract
 
-**Status:** current · **Last verified:** 2026-12-03 (tab persistence removed)
+**Status:** current · **Last verified:** 2026-12-04 (OSK session delegation, hosted action seam)
 **When to read:** changing the Browser window, CEF engine, tabs/grid,
 bookmarks, URL editing, page cursor/input, security, the system OSK, or Browser
 packaging/DLC.
@@ -82,9 +82,11 @@ Do not grow this into a general UI toolkit until a second managed app needs it.
   Browser mode. Engine state and grid state stay warm.
 - **L1/R1/Options** are semantic back/forward/reload actions in page mode only;
   tap only. They are disabled while the tabs view owns the surface. Share/Create
-  is unbound on both surfaces and must not open the grid.
-- **Triangle** opens the URL editor through the system OSK
-  (`OskTarget::BrowserUrl`), separate from page text/IME. Long URLs ellipsize at
+  is unbound on both surfaces and must not open the grid. Semantic action
+  dispatch is generic (`app::actions::HostedApp`); Browser owns
+  bindings/spec/enabled/invoke via `BrowserHostedActions` in `app/browser.rs`.
+- **Triangle** opens the URL editor through the system OSK (Browser URL host),
+  separate from page text/IME. Long URLs ellipsize at
   the end; while editing, show the draft tail (leading ellipsis) so the caret is
   visible.
 - **Cross** clicks the docked page target (exact-element click, else point
@@ -186,15 +188,18 @@ layout/gesture/mode code.
 
 - One simple QWERTY layout: D-pad moves focus, Cross types the focused key;
   Triangle backspace, Square symbols, Options enter, Circle close.
-- Cross on a page text field opens it for `OskTarget::BrowserPage`; Triangle in
-  the URL well opens it for `OskTarget::BrowserUrl`. Page-load autofocus and
-  programmatic focus never open it.
+- Cross on a page text field opens the Browser page text host; Triangle in the
+  URL well opens the Browser URL host. Page-load autofocus and programmatic
+  focus never open it.
 - Real mouse/keyboard/IME/touch closes it; the key that closes it is handed to
   the focused host (Escape consumed). A mouse/pad/Home close cancels URL
   editing; keyboard/IME hand-off keeps it.
 - Input is pull-model: `OskSurface` polls `OskInputSlot` and runs `NavBank`; the
   app only gets discrete move messages plus immediate taps. A resting pad does
   not repaint the OSK.
+- OSK emits semantic output only and delegates to a consumer-provided
+  `OskSession` (`src/app/osk.rs`). OSK/shell have no consumer internals;
+  Browser and Launcher own their session impls and close/handoff policy.
 - Do not make OSK keys mouse-clickable. Do not add a mode setting or fork the
   menu navigation thresholds.
 

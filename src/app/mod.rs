@@ -1526,7 +1526,9 @@ impl App {
                 }
                 "home" => tasks.push(self.open_home()),
                 "browser" => tasks.push(self.open_browser_window()),
-                "osk" => tasks.push(self.request_osk_open(crate::ui::osk::OskTarget::BrowserPage)),
+                "osk" => tasks.push(
+                    self.request_osk_open(Box::new(crate::app::browser::BrowserPageOskSession)),
+                ),
                 "launcher" => tasks.push(self.open_launcher()),
                 "launcher-edit" => {
                     tasks.push(self.open_launcher());

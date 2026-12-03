@@ -40,6 +40,54 @@ use iced::{Task, window};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// OSK text session for Launcher manual-add fields.
+pub(crate) struct LauncherManualOskSession {
+    field: launcher_view::ManualField,
+}
+
+impl LauncherManualOskSession {
+    pub(crate) fn new(field: launcher_view::ManualField) -> Self {
+        Self { field }
+    }
+}
+
+impl crate::app::osk::OskSession for LauncherManualOskSession {
+    fn label(&self) -> &'static str {
+        match self.field {
+            launcher_view::ManualField::Title => crate::ui::osk::LABEL_LAUNCHER_MANUAL_TITLE,
+            launcher_view::ManualField::Args => crate::ui::osk::LABEL_LAUNCHER_MANUAL_ARGS,
+        }
+    }
+
+    fn insert_text(&mut self, app: &mut App, text: &str) -> Task<Message> {
+        if let Some(draft) = app.launcher_state.manual_add.as_mut() {
+            match self.field {
+                launcher_view::ManualField::Title => draft.title.push_str(text),
+                launcher_view::ManualField::Args => draft.args.push_str(text),
+            }
+        }
+        Task::none()
+    }
+
+    fn backspace(&mut self, app: &mut App) -> Task<Message> {
+        if let Some(draft) = app.launcher_state.manual_add.as_mut() {
+            match self.field {
+                launcher_view::ManualField::Title => {
+                    draft.title.pop();
+                }
+                launcher_view::ManualField::Args => {
+                    draft.args.pop();
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn enter(&mut self, app: &mut App) -> Task<Message> {
+        app.confirm_manual_add()
+    }
+}
+
 /// Map source-side tap actions to the Launcher's semantic nav actions.
 fn launcher_tap_action(actions: &[PadAction]) -> Option<(PadId, NavAction)> {
     actions.iter().find_map(|action| {
@@ -1161,7 +1209,7 @@ impl App {
         if text_field {
             // Cross on a page text field is the only OSK opener. The click
             // above focuses the field; the system keyboard now owns the pad.
-            return self.request_osk_open(crate::ui::osk::OskTarget::BrowserPage);
+            return self.request_osk_open(Box::new(crate::app::browser::BrowserPageOskSession));
         }
         Task::none()
     }
@@ -1675,8 +1723,13 @@ impl App {
                     // The page text session ended: close the system keyboard. A
                     // focus/autofocus event never opens it (Cross is the only
                     // opener).
-                    return self
-                        .close_osk_if_target(crate::ui::osk::OskTarget::BrowserPage, "page_blur");
+                    if self.osk.state.open
+                        && !self.browser.panel.url_editing
+                        && self.launcher_state.manual_add.is_none()
+                    {
+                        return self.close_osk("page_blur");
+                    }
+                    return Task::none();
                 }
             }
             EngineEvent::LoadFinished {
@@ -1990,23 +2043,16 @@ impl App {
                 Task::none()
             }
             NavAction::Confirm => {
-                let target =
-                    self.launcher_state
-                        .manual_add
-                        .as_ref()
-                        .map(|draft| match draft.focus {
-                            launcher_view::ManualField::Title => {
-                                crate::ui::osk::OskTarget::LauncherManualTitle
-                            }
-                            launcher_view::ManualField::Args => {
-                                crate::ui::osk::OskTarget::LauncherManualArgs
-                            }
-                        });
-                if let Some(target) = target {
+                let field = self
+                    .launcher_state
+                    .manual_add
+                    .as_ref()
+                    .map(|draft| draft.focus);
+                if let Some(field) = field {
                     self.apply_action_outcome(ActionOutcome::Accepted {
                         cue: NavCue::Action,
                     });
-                    self.request_osk_open(target)
+                    self.request_osk_open(Box::new(LauncherManualOskSession::new(field)))
                 } else {
                     Task::none()
                 }
