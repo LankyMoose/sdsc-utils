@@ -248,6 +248,11 @@ impl App {
                     wait.needs_current_frame = true;
                 }
             }
+            "osk.dictation" => {
+                if self.osk.state.open {
+                    wait.needs_osk_ready = true;
+                }
+            }
             // The dock action needs the post-navigation A11y set to resolve.
             "cursor.dock" => {
                 wait.needs_redraw = true;
@@ -336,7 +341,12 @@ impl App {
         // Launcher/manual-form steps are app-state changes; their next step
         // reads that state directly. Don't wait for a present that may not
         // exist (closing the only window) unless the step is visual.
-        if step.app == "launcher" && !matches!(action, "wait" | "screenshot" | "osk.screenshot") {
+        if step.app == "launcher"
+            && !matches!(
+                action,
+                "wait" | "screenshot" | "osk.screenshot" | "osk.dictation"
+            )
+        {
             wait.needs_redraw = false;
         }
         self.replay_install_wait(wait, REPLAY_SETTLE_TIMEOUT)
@@ -764,6 +774,41 @@ impl App {
             "osk.open" => self.request_osk_open(Box::new(BrowserPageOskSession)),
             #[cfg(debug_assertions)]
             "osk.close" => self.close_osk("replay"),
+            #[cfg(debug_assertions)]
+            "osk.dictation" => {
+                let event = if let Some(text) =
+                    step.params.get("text").and_then(serde_json::Value::as_str)
+                {
+                    crate::platform::speech::SpeechEvent::Result(text.to_string())
+                } else if let Some(text) = step
+                    .params
+                    .get("hypothesis")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    crate::platform::speech::SpeechEvent::Hypothesis(text.to_string())
+                } else if let Some(err) =
+                    step.params.get("error").and_then(serde_json::Value::as_str)
+                {
+                    crate::platform::speech::SpeechEvent::Error(err.to_string())
+                } else if step
+                    .params
+                    .get("started")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
+                    crate::platform::speech::SpeechEvent::Started
+                } else if step
+                    .params
+                    .get("stopped")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
+                    crate::platform::speech::SpeechEvent::Stopped
+                } else {
+                    return Task::none();
+                };
+                self.on_osk_speech(event)
+            }
             "history.back" | "history.forward" => {
                 let target_url = step.params.get("url").and_then(serde_json::Value::as_str);
                 let resolved = target_url.and_then(|url| {
