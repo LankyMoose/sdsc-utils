@@ -21,16 +21,11 @@ pub fn surface<'a>(
     slot: Arc<OskInputSlot>,
     epoch: u64,
 ) -> Element<'a, OskMessage> {
-    let dictation_active = matches!(
-        state.dictation,
-        super::DictationStatus::Listening | super::DictationStatus::Processing
-    );
     OskSurface {
         content: view(state),
         slot,
         open: state.open,
         epoch,
-        dictation_active,
     }
     .into()
 }
@@ -40,7 +35,6 @@ pub struct OskSurface<'a> {
     slot: Arc<OskInputSlot>,
     open: bool,
     epoch: u64,
-    dictation_active: bool,
 }
 
 #[derive(Default)]
@@ -127,12 +121,6 @@ impl Widget<OskMessage, iced::Theme, iced::Renderer> for OskSurface<'_> {
         } else if state.was_open {
             state.was_open = false;
             state.reset();
-        }
-        if self.open && self.dictation_active {
-            crate::ui::pull::FrameDemand::next(
-                std::time::Instant::now() + std::time::Duration::from_millis(80),
-            )
-            .request(shell);
         }
         self.content.as_widget_mut().update(
             &mut tree.children[0],

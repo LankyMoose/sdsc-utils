@@ -225,20 +225,7 @@ fn dictation_status_text(
             (format!("Dictation unavailable: {reason}"), theme::MUTED)
         }
     };
-    let status_line: Element<'static, OskMessage> = if matches!(
-        status,
-        DictationStatus::Listening | DictationStatus::Processing
-    ) {
-        row![
-            dictation_listening_bars(matches!(status, DictationStatus::Listening)),
-            text(label).size(11.0).color(color),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into()
-    } else {
-        text(label).size(11.0).color(color).into()
-    };
+    let status_line = text(label).size(11.0).color(color);
     let show_hypothesis = !hypothesis.is_empty()
         && matches!(
             status,
@@ -255,45 +242,8 @@ fn dictation_status_text(
         .style(theme::surface);
         column![status_line, hyp].spacing(4).width(Fill).into()
     } else {
-        status_line
+        status_line.into()
     }
-}
-
-fn dictation_listening_bars(active: bool) -> Element<'static, OskMessage> {
-    let phase = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as f32 / 120.0)
-        .unwrap_or(0.0);
-    let mut bars = row![].spacing(3).align_y(Alignment::End);
-    for i in 0..5 {
-        let t = (phase + i as f32 * 0.9).sin() * 0.5 + 0.5;
-        let h = if active {
-            4.0 + t * 12.0
-        } else {
-            4.0 + t * 6.0
-        };
-        bars = bars.push(
-            container(space())
-                .width(Length::Fixed(4.0))
-                .height(Length::Fixed(h))
-                .style(move |_theme| container::Style {
-                    background: Some(iced::Background::Color(if active {
-                        theme::INK
-                    } else {
-                        theme::MUTED
-                    })),
-                    border: iced::Border {
-                        radius: 2.0.into(),
-                        ..iced::Border::default()
-                    },
-                    ..container::Style::default()
-                }),
-        );
-    }
-    container(bars)
-        .height(Length::Fixed(16.0))
-        .align_y(Alignment::End)
-        .into()
 }
 
 fn keycap(label: &str, active: bool, width: impl Into<Length>) -> Element<'static, OskMessage> {
