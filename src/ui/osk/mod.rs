@@ -79,6 +79,8 @@ pub struct OskState {
     pub host_label: &'static str,
     pub qwerty: QwertyKeyboard,
     pub dictation: DictationStatus,
+    /// Latest interim hypothesis while listening. Cleared on stop/close.
+    pub dictation_hypothesis: String,
 }
 
 impl OskState {
@@ -88,6 +90,7 @@ impl OskState {
             host_label: "",
             qwerty: QwertyKeyboard::new(),
             dictation: DictationStatus::Idle,
+            dictation_hypothesis: String::new(),
         }
     }
 
@@ -106,6 +109,7 @@ impl OskState {
     pub fn reset(&mut self) {
         self.qwerty.reset();
         self.dictation = DictationStatus::Idle;
+        self.dictation_hypothesis.clear();
     }
 
     pub fn layer(&self) -> Layer {
@@ -156,7 +160,7 @@ pub fn view(state: &OskState) -> Element<'static, OskMessage> {
 
     let hint =
         "D-pad Move · Cross Select · Triangle Bksp · Square Symbols · Options Enter · Circle Close";
-    let status = dictation_status_text(&state.dictation);
+    let status = dictation_status_text(&state.dictation, &state.dictation_hypothesis);
     let card = container(
         column![
             header,
@@ -208,7 +212,10 @@ fn qwerty_body(state: &OskState) -> Element<'static, OskMessage> {
     container(rows).width(Fill).max_width(900.0).into()
 }
 
-fn dictation_status_text(status: &DictationStatus) -> Element<'static, OskMessage> {
+fn dictation_status_text(
+    status: &DictationStatus,
+    hypothesis: &str,
+) -> Element<'static, OskMessage> {
     let (label, color) = match status {
         DictationStatus::Idle => ("Dictation: off".to_string(), theme::DIM),
         DictationStatus::Listening => ("Dictation: listening...".to_string(), theme::INK),
@@ -218,7 +225,25 @@ fn dictation_status_text(status: &DictationStatus) -> Element<'static, OskMessag
             (format!("Dictation unavailable: {reason}"), theme::MUTED)
         }
     };
-    text(label).size(11.0).color(color).into()
+    let status_line = text(label).size(11.0).color(color);
+    let show_hypothesis = !hypothesis.is_empty()
+        && matches!(
+            status,
+            DictationStatus::Listening | DictationStatus::Processing
+        );
+    if show_hypothesis {
+        let hyp = container(
+            text(format!("Hearing: {hypothesis}"))
+                .size(13.0)
+                .color(theme::INK),
+        )
+        .padding([6, 10])
+        .width(Fill)
+        .style(theme::surface);
+        column![status_line, hyp].spacing(4).width(Fill).into()
+    } else {
+        status_line.into()
+    }
 }
 
 fn keycap(label: &str, active: bool, width: impl Into<Length>) -> Element<'static, OskMessage> {

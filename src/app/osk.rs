@@ -508,6 +508,7 @@ impl App {
         let (handle, stream) = crate::platform::speech::start();
         self.osk.speech = Some(handle);
         self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
+        self.osk.state.dictation_hypothesis.clear();
         crate::platform::trace::event(
             crate::platform::trace::Lane::Platform,
             "osk.dictation.start",
@@ -538,6 +539,7 @@ impl App {
         }
         if self.osk.state.open {
             self.osk.state.dictation = crate::ui::osk::DictationStatus::Idle;
+            self.osk.state.dictation_hypothesis.clear();
         }
         Task::none()
     }
@@ -557,6 +559,7 @@ impl App {
         match event {
             SpeechEvent::Started => {
                 self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
+                self.osk.state.dictation_hypothesis.clear();
                 crate::platform::trace::event(
                     crate::platform::trace::Lane::Platform,
                     "osk.dictation.started",
@@ -567,6 +570,7 @@ impl App {
             }
             SpeechEvent::Hypothesis(text) => {
                 self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
+                self.osk.state.dictation_hypothesis = text.clone();
                 crate::platform::trace::event(
                     crate::platform::trace::Lane::Platform,
                     "osk.dictation.hypothesis",
@@ -577,6 +581,7 @@ impl App {
             }
             SpeechEvent::Result(text) => {
                 self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
+                self.osk.state.dictation_hypothesis.clear();
                 crate::platform::trace::event(
                     crate::platform::trace::Lane::Platform,
                     "osk.dictation.result",
@@ -596,11 +601,13 @@ impl App {
                 .field("error", err.as_str())
                 .emit();
                 self.osk.speech = None;
+                self.osk.state.dictation_hypothesis.clear();
                 self.osk.state.dictation = crate::ui::osk::DictationStatus::Error(err);
                 Task::none()
             }
             SpeechEvent::Stopped => {
                 self.osk.speech = None;
+                self.osk.state.dictation_hypothesis.clear();
                 if matches!(
                     self.osk.state.dictation,
                     crate::ui::osk::DictationStatus::Listening
