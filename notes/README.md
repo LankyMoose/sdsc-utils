@@ -50,7 +50,7 @@ the file/token index, then the owning contract.
 | [browser-youtube-snap-clip.md](work/browser-youtube-snap-clip.md) | Open, fix decided: YouTube root-scroller clip drops all snap targets; CDP probe plan. |
 | [browser-security-phase3.md](work/browser-security-phase3.md) | Deferred: cosmetic filtering, list updates, decision UI, safe browsing. |
 | [hot-enumeration-freeze.md](work/hot-enumeration-freeze.md) | Mitigated/latent: second-pad discovery while input is hot. |
-| [osk-winrt-speech-to-text.md](work/osk-winrt-speech-to-text.md) | Proposed: Windows WinRT headless dictation integrated into the system OSK. |
+| [speech-dlc.md](work/speech-dlc.md) | Proposed: local Vosk STT as a speech service, dynamic DLC runtime + separate model installs, no WinRT fallback. |
 | [ui-refresh.md](work/ui-refresh.md) | In progress: remaining popup/Settings/toast restyle phases. |
 
 ## Conventions
