@@ -261,7 +261,7 @@ fn run_windows_recognizer(
         SpeechContinuousRecognitionCompletedEventArgs,
         SpeechContinuousRecognitionResultGeneratedEventArgs, SpeechContinuousRecognitionSession,
         SpeechRecognitionHypothesisGeneratedEventArgs, SpeechRecognitionResultStatus,
-        SpeechRecognizer,
+        SpeechRecognizer, SpeechRecognizerStateChangedEventArgs,
     };
 
     // Initialize MTA on this worker thread. SpeechRecognizer/WinRT async ops
@@ -276,10 +276,42 @@ fn run_windows_recognizer(
     request_microphone_access()?;
 
     let recognizer = SpeechRecognizer::new().map_err(|e| format!("recognizer init failed: {e}"))?;
+    if let Ok(lang) = recognizer.CurrentLanguage()
+        && let Ok(tag) = lang.LanguageTag()
+    {
+        crate::platform::trace::event(
+            crate::platform::trace::Lane::Platform,
+            "osk.dictation.language",
+        )
+        .field("tag", tag.to_string_lossy())
+        .emit();
+    }
 
     let session = recognizer
         .ContinuousRecognitionSession()
         .map_err(|e| format!("continuous session unavailable: {e}"))?;
+
+    // State changes help diagnose silent-start/no-result cases.
+    {
+        recognizer
+            .StateChanged(&TypedEventHandler::<
+                SpeechRecognizer,
+                SpeechRecognizerStateChangedEventArgs,
+            >::new(move |_sender, args| {
+                if let Some(args) = args.as_ref()
+                    && let Ok(state) = args.State()
+                {
+                    crate::platform::trace::event(
+                        crate::platform::trace::Lane::Platform,
+                        "osk.dictation.recognizer_state",
+                    )
+                    .field("state", format!("{state:?}"))
+                    .emit();
+                }
+                Ok(())
+            }))
+            .map_err(|e| format!("state handler failed: {e}"))?;
+    }
 
     // Hypothesis events: UI status only, never committed.
     {
@@ -313,12 +345,20 @@ fn run_windows_recognizer(
             >::new(move |_sender, args| {
                 if let Some(args) = args.as_ref()
                     && let Ok(result) = args.Result()
-                    && let Ok(status) = result.Status()
-                    && status == SpeechRecognitionResultStatus::Success
-                    && let Ok(text) = result.Text()
                 {
-                    let text = text.to_string_lossy();
-                    if !text.trim().is_empty() {
+                    let status = result.Status().ok();
+                    let text = result.Text().ok().map(|t| t.to_string_lossy());
+                    crate::platform::trace::event(
+                        crate::platform::trace::Lane::Platform,
+                        "osk.dictation.result_generated",
+                    )
+                    .field("status", format!("{status:?}"))
+                    .field("len", text.as_ref().map(|t| t.chars().count()).unwrap_or(0))
+                    .emit();
+                    if status == Some(SpeechRecognitionResultStatus::Success)
+                        && let Some(text) = text
+                        && !text.trim().is_empty()
+                    {
                         let _ = tx.unbounded_send(SpeechEvent::Result(text));
                     }
                 }
@@ -339,6 +379,12 @@ fn run_windows_recognizer(
                 if let Some(args) = args.as_ref()
                     && let Ok(status) = args.Status()
                 {
+                    crate::platform::trace::event(
+                        crate::platform::trace::Lane::Platform,
+                        "osk.dictation.completed",
+                    )
+                    .field("status", format!("{status:?}"))
+                    .emit();
                     // Success/UserCanceled/Timeout are normal end conditions.
                     let msg = match status {
                         SpeechRecognitionResultStatus::Success
@@ -396,6 +442,12 @@ fn run_windows_recognizer(
     let compile_status = compile
         .Status()
         .map_err(|e| format!("compile status failed: {e}"))?;
+    crate::platform::trace::event(
+        crate::platform::trace::Lane::Platform,
+        "osk.dictation.compile",
+    )
+    .field("status", format!("{compile_status:?}"))
+    .emit();
     if compile_status != windows::Media::SpeechRecognition::SpeechRecognitionResultStatus::Success {
         return Err(format!("speech compilation failed: {compile_status:?}"));
     }
