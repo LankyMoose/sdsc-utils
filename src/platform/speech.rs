@@ -206,6 +206,19 @@ fn start_windows() -> (SpeechHandle, SpeechStream) {
 }
 
 #[cfg(windows)]
+fn map_speech_error(context: &str, err: windows::core::Error) -> String {
+    const SPERR_SPEECH_PRIVACY_POLICY_NOT_ACCEPTED: u32 = 0x8004_5509;
+    let code = err.code().0 as u32;
+    if code == SPERR_SPEECH_PRIVACY_POLICY_NOT_ACCEPTED {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg("ms-settings:privacy-speech")
+            .spawn();
+        return "Online speech recognition is disabled. Opened Windows Settings > Privacy & security > Speech to enable it.".to_string();
+    }
+    format!("{context}: {err}")
+}
+
+#[cfg(windows)]
 fn run_windows_recognizer(
     event_tx: iced::futures::channel::mpsc::UnboundedSender<SpeechEvent>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -298,7 +311,10 @@ fn run_windows_recognizer(
                         | SpeechRecognitionResultStatus::UserCanceled
                         | SpeechRecognitionResultStatus::PauseLimitExceeded => None,
                         SpeechRecognitionResultStatus::MicrophoneUnavailable => {
-                            Some("Microphone unavailable".to_string())
+                            let _ = std::process::Command::new("explorer.exe")
+                                .arg("ms-settings:privacy-microphone")
+                                .spawn();
+                            Some("Microphone unavailable. Opened Windows Settings > Privacy & security > Microphone.".to_string())
                         }
                         SpeechRecognitionResultStatus::NetworkFailure => {
                             Some("Network failure".to_string())
@@ -340,9 +356,9 @@ fn run_windows_recognizer(
     // Compile default dictation constraints.
     let compile = recognizer
         .CompileConstraintsAsync()
-        .map_err(|e| format!("compile constraints failed: {e}"))?
+        .map_err(|e| map_speech_error("compile constraints failed", e))?
         .get()
-        .map_err(|e| format!("compile constraints failed: {e}"))?;
+        .map_err(|e| map_speech_error("compile constraints failed", e))?;
     let compile_status = compile
         .Status()
         .map_err(|e| format!("compile status failed: {e}"))?;
@@ -352,9 +368,9 @@ fn run_windows_recognizer(
 
     session
         .StartAsync()
-        .map_err(|e| format!("start recognition failed: {e}"))?
+        .map_err(|e| map_speech_error("start recognition failed", e))?
         .get()
-        .map_err(|e| format!("start recognition failed: {e}"))?;
+        .map_err(|e| map_speech_error("start recognition failed", e))?;
 
     let _ = event_tx.unbounded_send(SpeechEvent::Started);
 
