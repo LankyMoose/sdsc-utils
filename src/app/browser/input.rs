@@ -249,6 +249,28 @@ impl App {
         }
     }
 
+    /// Browser text-session client: insert committed text as one bulk IME
+    /// commit. Used for dictation/final STT text to avoid per-character key
+    /// floods through the page. Uses the stable CEF composition+finish path.
+    pub(crate) fn browser_text_insert_bulk(&mut self, text: &str) {
+        if text.is_empty() || !self.browser_visible || self.browser.panel.url_editing {
+            return;
+        }
+        let tab = self.browser_tab();
+        let Some(engine) = &self.browser.engine else {
+            return;
+        };
+        crate::platform::trace::event(crate::platform::trace::Lane::Browser, "browser.ime")
+            .field("kind", "stt_commit")
+            .field("len", text.chars().count())
+            .emit();
+        engine.send(EngineCommand::ImeSetComposition {
+            tab,
+            text: text.to_string(),
+        });
+        engine.send(EngineCommand::ImeFinishComposition { tab });
+    }
+
     /// Browser text-session client: backspace in the focused page field.
     pub(crate) fn browser_text_backspace(&mut self) {
         if let Some(events) =

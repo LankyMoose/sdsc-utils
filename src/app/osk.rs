@@ -47,6 +47,8 @@ pub struct SystemOsk {
     /// Incremented on open/close so the pull-model widget drops arming and
     /// latch state even if its hidden window missed the transition redraw.
     pub nav_epoch: u64,
+    /// Active dictation worker handle. Dropping/stopping it ends recognition.
+    pub speech: Option<crate::platform::speech::SpeechHandle>,
 }
 
 impl SystemOsk {
@@ -59,6 +61,7 @@ impl SystemOsk {
             cover: None,
             slot,
             nav_epoch: 0,
+            speech: None,
         }
     }
 }
@@ -69,6 +72,10 @@ impl App {
     pub(crate) fn request_osk_open(&mut self, session: Box<dyn OskSession>) -> Task<Message> {
         let label = session.label();
         if self.osk.state.open {
+            if self.osk.state.host_label != label {
+                let _ = self.stop_osk_dictation("target_change");
+                self.osk.state.dictation = crate::ui::osk::DictationStatus::Idle;
+            }
             self.osk.state.host_label = label;
             self.osk.session = Some(session);
             return self.show_osk_window();
@@ -143,6 +150,7 @@ impl App {
             return Task::none();
         }
         let target = self.osk.state.host_label;
+        let _ = self.stop_osk_dictation("osk_close");
         self.osk.state.close();
         self.osk.nav_epoch = self.osk.nav_epoch.wrapping_add(1);
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.close")
@@ -168,6 +176,7 @@ impl App {
 
     pub(crate) fn on_osk_window_closed(&mut self, id: window::Id) -> Task<Message> {
         if self.osk.window == Some(id) {
+            let _ = self.stop_osk_dictation("window_closed");
             self.osk.window = None;
             self.osk.pending_show = false;
             self.osk.session = None;
@@ -277,6 +286,7 @@ impl App {
         self.play_ui_cue(UiSoundKind::Action);
         let mut outputs: Vec<Output> = Vec::new();
         let mut close = false;
+        let mut task = Task::none();
         match action.button {
             PadButton::Cross => match self.osk.state.key() {
                 OskKey::Char(ch) => outputs.push(Output::Text(ch)),
@@ -284,6 +294,7 @@ impl App {
                 OskKey::Backspace => outputs.push(Output::Backspace),
                 OskKey::Enter => outputs.push(Output::Enter),
                 OskKey::Layer => self.osk.state.toggle_layer(),
+                OskKey::Mic => task = task.chain(self.toggle_osk_dictation()),
                 OskKey::Close => close = true,
             },
             PadButton::Triangle => outputs.push(Output::Backspace),
@@ -292,7 +303,6 @@ impl App {
             PadButton::Circle => close = true,
             _ => {}
         }
-        let mut task = Task::none();
         for output in outputs {
             task = task.chain(self.apply_osk_output(output));
         }
@@ -480,6 +490,133 @@ impl App {
             return self.on_browser_pad(&[reading], &[action]);
         }
         Task::none()
+    }
+
+    pub(crate) fn toggle_osk_dictation(&mut self) -> Task<Message> {
+        match &self.osk.state.dictation {
+            crate::ui::osk::DictationStatus::Listening
+            | crate::ui::osk::DictationStatus::Processing => self.stop_osk_dictation("user_toggle"),
+            _ => self.start_osk_dictation(),
+        }
+    }
+
+    fn start_osk_dictation(&mut self) -> Task<Message> {
+        if !self.osk.state.open {
+            return Task::none();
+        }
+        let _ = self.stop_osk_dictation("restart");
+        let (handle, stream) = crate::platform::speech::start();
+        self.osk.speech = Some(handle);
+        self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
+        crate::platform::trace::event(
+            crate::platform::trace::Lane::Platform,
+            "osk.dictation.start",
+        )
+        .field("target", self.osk.state.host_label)
+        .emit();
+        Task::run(stream, Message::OskSpeech)
+    }
+
+    fn stop_osk_dictation(&mut self, reason: &str) -> Task<Message> {
+        let was_active = self.osk.speech.is_some()
+            || matches!(
+                self.osk.state.dictation,
+                crate::ui::osk::DictationStatus::Listening
+                    | crate::ui::osk::DictationStatus::Processing
+            );
+        if let Some(handle) = self.osk.speech.take() {
+            handle.stop();
+        }
+        if was_active {
+            crate::platform::trace::event(
+                crate::platform::trace::Lane::Platform,
+                "osk.dictation.stop",
+            )
+            .field("reason", reason)
+            .field("target", self.osk.state.host_label)
+            .emit();
+        }
+        if self.osk.state.open {
+            self.osk.state.dictation = crate::ui::osk::DictationStatus::Idle;
+        }
+        Task::none()
+    }
+
+    pub(crate) fn on_osk_speech(
+        &mut self,
+        event: crate::platform::speech::SpeechEvent,
+    ) -> Task<Message> {
+        use crate::platform::speech::SpeechEvent;
+        if !self.osk.state.open {
+            // OSK closed; ignore late events and ensure worker is gone.
+            if matches!(event, SpeechEvent::Stopped | SpeechEvent::Error(_)) {
+                self.osk.speech = None;
+            }
+            return Task::none();
+        }
+        match event {
+            SpeechEvent::Started => {
+                self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
+                crate::platform::trace::event(
+                    crate::platform::trace::Lane::Platform,
+                    "osk.dictation.started",
+                )
+                .field("target", self.osk.state.host_label)
+                .emit();
+                Task::none()
+            }
+            SpeechEvent::Hypothesis(text) => {
+                self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
+                crate::platform::trace::event(
+                    crate::platform::trace::Lane::Platform,
+                    "osk.dictation.hypothesis",
+                )
+                .field("len", text.chars().count())
+                .emit();
+                Task::none()
+            }
+            SpeechEvent::Result(text) => {
+                self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
+                crate::platform::trace::event(
+                    crate::platform::trace::Lane::Platform,
+                    "osk.dictation.result",
+                )
+                .field("len", text.chars().count())
+                .emit();
+                if text.trim().is_empty() {
+                    return Task::none();
+                }
+                self.apply_osk_text(&text)
+            }
+            SpeechEvent::Error(err) => {
+                crate::platform::trace::event(
+                    crate::platform::trace::Lane::Platform,
+                    "osk.dictation.error",
+                )
+                .field("error", err.as_str())
+                .emit();
+                self.osk.speech = None;
+                self.osk.state.dictation = crate::ui::osk::DictationStatus::Error(err);
+                Task::none()
+            }
+            SpeechEvent::Stopped => {
+                self.osk.speech = None;
+                if matches!(
+                    self.osk.state.dictation,
+                    crate::ui::osk::DictationStatus::Listening
+                        | crate::ui::osk::DictationStatus::Processing
+                ) {
+                    self.osk.state.dictation = crate::ui::osk::DictationStatus::Idle;
+                }
+                crate::platform::trace::event(
+                    crate::platform::trace::Lane::Platform,
+                    "osk.dictation.stopped",
+                )
+                .field("target", self.osk.state.host_label)
+                .emit();
+                Task::none()
+            }
+        }
     }
 }
 

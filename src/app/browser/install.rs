@@ -5,8 +5,10 @@
 
 use super::*;
 use crate::app::{App, Message};
+#[cfg(feature = "cef-engine")]
 use crate::browser::engine::EngineCommand;
 use iced::Task;
+#[cfg(feature = "cef-engine")]
 use std::time::Instant;
 
 impl App {

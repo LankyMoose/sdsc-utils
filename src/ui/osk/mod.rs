@@ -39,6 +39,18 @@ pub enum Dir {
     Right,
 }
 
+/// Dictation state shown in the OSK. Owned by the app/speech worker; the OSK
+/// view only renders it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DictationStatus {
+    #[default]
+    Idle,
+    Listening,
+    Processing,
+    Error(String),
+    Unavailable(String),
+}
+
 /// Text/control output from the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
@@ -66,6 +78,7 @@ pub struct OskState {
     /// closed.
     pub host_label: &'static str,
     pub qwerty: QwertyKeyboard,
+    pub dictation: DictationStatus,
 }
 
 impl OskState {
@@ -74,6 +87,7 @@ impl OskState {
             open: false,
             host_label: "",
             qwerty: QwertyKeyboard::new(),
+            dictation: DictationStatus::Idle,
         }
     }
 
@@ -91,6 +105,7 @@ impl OskState {
 
     pub fn reset(&mut self) {
         self.qwerty.reset();
+        self.dictation = DictationStatus::Idle;
     }
 
     pub fn layer(&self) -> Layer {
@@ -140,14 +155,16 @@ pub fn view(state: &OskState) -> Element<'static, OskMessage> {
     .width(Fill);
 
     let hint =
-        "D-pad Move · Cross Type · Triangle Bksp · Square Symbols · Options Enter · Circle Close";
+        "D-pad Move · Cross Select · Triangle Bksp · Square Symbols · Options Enter · Circle Close";
+    let status = dictation_status_text(&state.dictation);
     let card = container(
         column![
             header,
             qwerty_body(state),
+            status,
             text(hint).size(11.0).color(theme::DIM)
         ]
-        .spacing(10)
+        .spacing(8)
         .width(Fill)
         .align_x(Alignment::Center),
     )
@@ -172,13 +189,36 @@ fn qwerty_body(state: &OskState) -> Element<'static, OskMessage> {
         let mut line = row![].spacing(4).width(Fill);
         for key in *key_row {
             let focused = flat == state.qwerty.focus;
-            let label = key.label(state.qwerty.layer);
+            let label = match key {
+                OskKey::Mic => match &state.dictation {
+                    DictationStatus::Listening => "Stop".to_string(),
+                    DictationStatus::Processing => "Wait".to_string(),
+                    DictationStatus::Error(_) | DictationStatus::Unavailable(_) => {
+                        "Mic".to_string()
+                    }
+                    DictationStatus::Idle => "Mic".to_string(),
+                },
+                _ => key.label(state.qwerty.layer),
+            };
             line = line.push(keycap(&label, focused, Length::Fill));
             flat += 1;
         }
         rows = rows.push(line);
     }
     container(rows).width(Fill).max_width(900.0).into()
+}
+
+fn dictation_status_text(status: &DictationStatus) -> Element<'static, OskMessage> {
+    let (label, color) = match status {
+        DictationStatus::Idle => ("Dictation: off".to_string(), theme::DIM),
+        DictationStatus::Listening => ("Dictation: listening...".to_string(), theme::INK),
+        DictationStatus::Processing => ("Dictation: processing...".to_string(), theme::MUTED),
+        DictationStatus::Error(err) => (format!("Dictation error: {err}"), theme::DANGER),
+        DictationStatus::Unavailable(reason) => {
+            (format!("Dictation unavailable: {reason}"), theme::MUTED)
+        }
+    };
+    text(label).size(11.0).color(color).into()
 }
 
 fn keycap(label: &str, active: bool, width: impl Into<Length>) -> Element<'static, OskMessage> {

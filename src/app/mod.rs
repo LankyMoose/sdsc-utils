@@ -187,6 +187,8 @@ pub enum Message {
     OskOpened(window::Id),
     /// System OSK overlay message (no interactive keys; reserved).
     Osk(crate::ui::osk::OskMessage),
+    /// Speech recognition event for the OSK dictation session.
+    OskSpeech(crate::platform::speech::SpeechEvent),
     /// Debug-only: capture the OSK overlay after the settle delay.
     #[cfg(debug_assertions)]
     OskCapture,
@@ -416,6 +418,7 @@ impl Message {
             | Message::BrowserHistoryTimeout
             | Message::OskOpened(_)
             | Message::Osk(_)
+            | Message::OskSpeech(_)
             | Message::EngineInstallDone { .. }
             | Message::EngineInfoSize { .. }
             | Message::HomeProgressTick
@@ -569,6 +572,7 @@ impl Message {
             | Message::ShellCursorTick
             | Message::BrowserHistoryTimeout
             | Message::OskOpened(_)
+            | Message::OskSpeech(_)
             | Message::EngineInstallDone { .. }
             | Message::EngineInfoSize { .. }
             | Message::WindowSized(_, _)
@@ -2284,6 +2288,7 @@ impl App {
             Message::BrowserDebugShotTick => self.shoot_browser_window(false),
             Message::OskOpened(id) => self.on_osk_opened(id),
             Message::Osk(message) => self.on_osk_message(message),
+            Message::OskSpeech(event) => self.on_osk_speech(event),
             #[cfg(debug_assertions)]
             Message::OskCapture => self.capture_osk_window(),
             #[cfg(debug_assertions)]
