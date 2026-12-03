@@ -72,6 +72,214 @@ fn start_unavailable(reason: &str) -> (SpeechHandle, SpeechStream) {
 
 #[cfg(windows)]
 fn start_windows() -> (SpeechHandle, SpeechStream) {
-    // TODO: implement WinRT SpeechRecognizer continuous session.
-    start_unavailable("Windows speech recognition not yet implemented")
+    use iced::futures::StreamExt;
+    use iced::futures::channel::mpsc as iced_mpsc;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let (event_tx, mut event_rx) = iced_mpsc::unbounded::<SpeechEvent>();
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop_flag);
+
+    let worker = std::thread::Builder::new()
+        .name("sdsc-osk-stt".into())
+        .spawn(move || {
+            if let Err(err) = run_windows_recognizer(event_tx.clone(), thread_stop) {
+                let _ = event_tx.unbounded_send(SpeechEvent::Error(err));
+            }
+            let _ = event_tx.unbounded_send(SpeechEvent::Stopped);
+        });
+
+    let stop_flag_for_handle = Arc::clone(&stop_flag);
+    let handle = SpeechHandle {
+        stop: Some(Box::new(move || {
+            stop_flag_for_handle.store(true, Ordering::SeqCst);
+        })),
+    };
+
+    let stream = stream::channel(32, async move |mut output| {
+        while let Some(event) = event_rx.next().await {
+            let terminal = matches!(event, SpeechEvent::Stopped);
+            let _ = output.send(event).await;
+            if terminal {
+                break;
+            }
+        }
+        stop_flag.store(true, Ordering::SeqCst);
+        // Detach: worker polls the stop flag and exits on its own.
+        drop(worker);
+    });
+
+    (handle, Box::pin(stream))
+}
+
+#[cfg(windows)]
+fn run_windows_recognizer(
+    event_tx: iced::futures::channel::mpsc::UnboundedSender<SpeechEvent>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    use windows::Foundation::TypedEventHandler;
+    use windows::Media::SpeechRecognition::{
+        SpeechContinuousRecognitionCompletedEventArgs,
+        SpeechContinuousRecognitionResultGeneratedEventArgs, SpeechContinuousRecognitionSession,
+        SpeechRecognitionHypothesisGeneratedEventArgs, SpeechRecognitionResultStatus,
+        SpeechRecognizer,
+    };
+
+    // Initialize MTA on this worker thread. SpeechRecognizer/WinRT async ops
+    // are fine on MTA.
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_MULTITHREADED,
+        );
+    }
+
+    let recognizer = SpeechRecognizer::new().map_err(|e| format!("recognizer init failed: {e}"))?;
+
+    let session = recognizer
+        .ContinuousRecognitionSession()
+        .map_err(|e| format!("continuous session unavailable: {e}"))?;
+
+    // Hypothesis events: UI status only, never committed.
+    {
+        let tx = event_tx.clone();
+        recognizer
+            .HypothesisGenerated(&TypedEventHandler::<
+                SpeechRecognizer,
+                SpeechRecognitionHypothesisGeneratedEventArgs,
+            >::new(move |_sender, args| {
+                if let Some(args) = args.as_ref()
+                    && let Ok(hypothesis) = args.Hypothesis()
+                    && let Ok(text) = hypothesis.Text()
+                {
+                    let text = text.to_string_lossy();
+                    if !text.trim().is_empty() {
+                        let _ = tx.unbounded_send(SpeechEvent::Hypothesis(text));
+                    }
+                }
+                Ok(())
+            }))
+            .map_err(|e| format!("hypothesis handler failed: {e}"))?;
+    }
+
+    // Final results.
+    {
+        let tx = event_tx.clone();
+        session
+            .ResultGenerated(&TypedEventHandler::<
+                SpeechContinuousRecognitionSession,
+                SpeechContinuousRecognitionResultGeneratedEventArgs,
+            >::new(move |_sender, args| {
+                if let Some(args) = args.as_ref()
+                    && let Ok(result) = args.Result()
+                    && let Ok(status) = result.Status()
+                    && status == SpeechRecognitionResultStatus::Success
+                    && let Ok(text) = result.Text()
+                {
+                    let text = text.to_string_lossy();
+                    if !text.trim().is_empty() {
+                        let _ = tx.unbounded_send(SpeechEvent::Result(text));
+                    }
+                }
+                Ok(())
+            }))
+            .map_err(|e| format!("result handler failed: {e}"))?;
+    }
+
+    // Completed: errors or session end.
+    {
+        let tx = event_tx.clone();
+        let stop2 = std::sync::Arc::clone(&stop);
+        session
+            .Completed(&TypedEventHandler::<
+                SpeechContinuousRecognitionSession,
+                SpeechContinuousRecognitionCompletedEventArgs,
+            >::new(move |_sender, args| {
+                if let Some(args) = args.as_ref()
+                    && let Ok(status) = args.Status()
+                {
+                    // Success/UserCanceled/Timeout are normal end conditions.
+                    let msg = match status {
+                        SpeechRecognitionResultStatus::Success
+                        | SpeechRecognitionResultStatus::UserCanceled
+                        | SpeechRecognitionResultStatus::PauseLimitExceeded => None,
+                        SpeechRecognitionResultStatus::MicrophoneUnavailable => {
+                            Some("Microphone unavailable".to_string())
+                        }
+                        SpeechRecognitionResultStatus::NetworkFailure => {
+                            Some("Network failure".to_string())
+                        }
+                        SpeechRecognitionResultStatus::AudioQualityFailure => {
+                            Some("Audio quality failure".to_string())
+                        }
+                        SpeechRecognitionResultStatus::GrammarCompilationFailure
+                        | SpeechRecognitionResultStatus::GrammarLanguageMismatch => {
+                            Some(format!("Speech grammar error: {status:?}"))
+                        }
+                        SpeechRecognitionResultStatus::TopicLanguageNotSupported => {
+                            Some("Speech language not supported".to_string())
+                        }
+                        SpeechRecognitionResultStatus::Unknown => {
+                            if !stop2.load(Ordering::SeqCst) {
+                                Some("Speech recognition ended unexpectedly".to_string())
+                            } else {
+                                None
+                            }
+                        }
+                        _ => {
+                            if !stop2.load(Ordering::SeqCst) {
+                                Some(format!("Speech recognition ended: {status:?}"))
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some(msg) = msg {
+                        let _ = tx.unbounded_send(SpeechEvent::Error(msg));
+                    }
+                }
+                Ok(())
+            }))
+            .map_err(|e| format!("completed handler failed: {e}"))?;
+    }
+
+    // Compile default dictation constraints.
+    let compile = recognizer
+        .CompileConstraintsAsync()
+        .map_err(|e| format!("compile constraints failed: {e}"))?
+        .get()
+        .map_err(|e| format!("compile constraints failed: {e}"))?;
+    let compile_status = compile
+        .Status()
+        .map_err(|e| format!("compile status failed: {e}"))?;
+    if compile_status != windows::Media::SpeechRecognition::SpeechRecognitionResultStatus::Success {
+        return Err(format!("speech compilation failed: {compile_status:?}"));
+    }
+
+    session
+        .StartAsync()
+        .map_err(|e| format!("start recognition failed: {e}"))?
+        .get()
+        .map_err(|e| format!("start recognition failed: {e}"))?;
+
+    let _ = event_tx.unbounded_send(SpeechEvent::Started);
+
+    // Wait until stopped. The handle sets stop flag; OSK close/drop also
+    // sets it through the stream guard.
+    while !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // Best-effort stop/cancel.
+    if let Ok(op) = session.StopAsync() {
+        let _ = op.get();
+    } else if let Ok(op) = session.CancelAsync() {
+        let _ = op.get();
+    }
+
+    Ok(())
 }
