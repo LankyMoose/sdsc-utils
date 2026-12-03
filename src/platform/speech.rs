@@ -132,6 +132,10 @@ fn start_unavailable(reason: &str) -> (SpeechHandle, SpeechStream) {
 }
 
 #[cfg(windows)]
+static PREV_SPEECH_WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(windows)]
 fn start_windows() -> (SpeechHandle, SpeechStream) {
     use iced::futures::StreamExt;
     use iced::futures::channel::mpsc as iced_mpsc;
@@ -144,14 +148,41 @@ fn start_windows() -> (SpeechHandle, SpeechStream) {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop_flag);
 
-    let worker = std::thread::Builder::new()
-        .name("sdsc-osk-stt".into())
-        .spawn(move || {
-            if let Err(err) = run_windows_recognizer(event_tx.clone(), thread_stop) {
-                let _ = event_tx.unbounded_send(SpeechEvent::Error(err));
+    // Serialize workers to avoid WinRT recognizer start/stop races.
+    // Serialize workers to avoid WinRT recognizer start/stop races.
+    {
+        let mut slot = PREV_SPEECH_WORKER.lock().ok();
+        let previous = slot.as_mut().and_then(|s| s.take());
+        let worker_tx = event_tx.clone();
+        let worker = std::thread::Builder::new()
+            .name("sdsc-osk-stt".into())
+            .spawn(move || {
+                if let Some(prev) = previous {
+                    let _ = prev.join();
+                }
+                if thread_stop.load(Ordering::SeqCst) {
+                    let _ = worker_tx.unbounded_send(SpeechEvent::Stopped);
+                    return;
+                }
+                if let Err(err) = run_windows_recognizer(worker_tx.clone(), thread_stop) {
+                    let _ = worker_tx.unbounded_send(SpeechEvent::Error(err));
+                }
+                let _ = worker_tx.unbounded_send(SpeechEvent::Stopped);
+            });
+        match worker {
+            Ok(w) => {
+                if let Some(s) = slot.as_mut() {
+                    **s = Some(w);
+                }
             }
-            let _ = event_tx.unbounded_send(SpeechEvent::Stopped);
-        });
+            Err(err) => {
+                let _ = event_tx.unbounded_send(SpeechEvent::Error(format!(
+                    "speech worker spawn failed: {err}"
+                )));
+                let _ = event_tx.unbounded_send(SpeechEvent::Stopped);
+            }
+        }
+    }
 
     let stop_flag_for_handle = Arc::clone(&stop_flag);
     let handle = SpeechHandle {
@@ -169,8 +200,6 @@ fn start_windows() -> (SpeechHandle, SpeechStream) {
             }
         }
         stop_flag.store(true, Ordering::SeqCst);
-        // Detach: worker polls the stop flag and exits on its own.
-        drop(worker);
     });
 
     (handle, Box::pin(stream))
