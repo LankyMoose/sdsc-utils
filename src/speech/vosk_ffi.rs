@@ -30,6 +30,8 @@ pub type VoskRecognizerSetWords =
     unsafe extern "C" fn(recognizer: *mut VoskRecognizer, words: c_int);
 pub type VoskRecognizerSetPartialWords =
     unsafe extern "C" fn(recognizer: *mut VoskRecognizer, partial_words: c_int);
+pub type VoskRecognizerSetMaxAlternatives =
+    unsafe extern "C" fn(recognizer: *mut VoskRecognizer, max_alternatives: c_int);
 pub type VoskRecognizerAcceptWaveformS =
     unsafe extern "C" fn(recognizer: *mut VoskRecognizer, data: *const i16, length: c_int) -> c_int;
 pub type VoskRecognizerPartialResult =
@@ -53,6 +55,7 @@ struct VoskApiInner {
     pub recognizer_free: VoskRecognizerFree,
     pub recognizer_set_words: VoskRecognizerSetWords,
     pub recognizer_set_partial_words: VoskRecognizerSetPartialWords,
+    pub recognizer_set_max_alternatives: VoskRecognizerSetMaxAlternatives,
     pub recognizer_accept_waveform_s: VoskRecognizerAcceptWaveformS,
     pub recognizer_partial_result: VoskRecognizerPartialResult,
     pub recognizer_result: VoskRecognizerResult,
@@ -110,6 +113,13 @@ impl VoskApi {
         partial_words: c_int,
     ) {
         unsafe { (self.inner.recognizer_set_partial_words)(recognizer, partial_words) }
+    }
+    pub unsafe fn recognizer_set_max_alternatives(
+        &self,
+        recognizer: *mut VoskRecognizer,
+        max_alternatives: c_int,
+    ) {
+        unsafe { (self.inner.recognizer_set_max_alternatives)(recognizer, max_alternatives) }
     }
     pub unsafe fn recognizer_accept_waveform_s(
         &self,
@@ -208,6 +218,7 @@ fn load_windows(runtime_dir: &Path) -> Result<VoskApi, String> {
             recognizer_free: sym(h, "vosk_recognizer_free")?,
             recognizer_set_words: sym(h, "vosk_recognizer_set_words")?,
             recognizer_set_partial_words: sym(h, "vosk_recognizer_set_partial_words")?,
+            recognizer_set_max_alternatives: sym(h, "vosk_recognizer_set_max_alternatives")?,
             recognizer_accept_waveform_s: sym(h, "vosk_recognizer_accept_waveform_s")?,
             recognizer_partial_result: sym(h, "vosk_recognizer_partial_result")?,
             recognizer_result: sym(h, "vosk_recognizer_result")?,

@@ -91,6 +91,7 @@ fn run(
     unsafe {
         api.recognizer_set_words(recognizer, 1);
         api.recognizer_set_partial_words(recognizer, 1);
+        api.recognizer_set_max_alternatives(recognizer, 3);
     }
 
     let recognizer = Arc::new(Mutex::new(RecognizerHandle {
@@ -150,10 +151,9 @@ fn run(
 
     if let Ok(rec) = recognizer.lock() {
         let final_json = unsafe { rec.api.recognizer_final_result(rec.ptr) };
-        if let Some(text) = json_text(final_json)
-            && !text.trim().is_empty()
-        {
-            let _ = event_tx.unbounded_send(SpeechEvent::Result(text));
+        let candidates = json_result_candidates(final_json);
+        if !candidates.is_empty() {
+            let _ = event_tx.unbounded_send(SpeechEvent::ResultCandidates(candidates));
         }
     }
 
@@ -327,13 +327,12 @@ fn feed_samples(
         }
         1 => {
             let result_json = unsafe { rec.api.recognizer_result(rec.ptr) };
-            if let Some(text) = json_text(result_json)
-                && !text.trim().is_empty()
-            {
+            let candidates = json_result_candidates(result_json);
+            if !candidates.is_empty() {
                 if let Ok(mut last) = last_partial.lock() {
                     last.clear();
                 }
-                let _ = tx.unbounded_send(SpeechEvent::Result(text));
+                let _ = tx.unbounded_send(SpeechEvent::ResultCandidates(candidates));
             }
         }
         _ => {}
@@ -652,15 +651,17 @@ fn json_partial(ptr: *const std::ffi::c_char) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-fn json_text(ptr: *const std::ffi::c_char) -> Option<String> {
+fn json_result_candidates(ptr: *const std::ffi::c_char) -> Vec<crate::speech::SpeechCandidate> {
     if ptr.is_null() {
-        return None;
+        return Vec::new();
     }
-    let s = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_str().ok()?;
-    let v: serde_json::Value = serde_json::from_str(s).ok()?;
-    v.get("text")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
+    let Ok(s) = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_str() else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(s) else {
+        return Vec::new();
+    };
+    crate::speech::parse_result_candidates(&v)
 }
 
 #[cfg(test)]

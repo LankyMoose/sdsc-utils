@@ -266,7 +266,11 @@ impl App {
             return Task::none();
         };
         self.set_haptic_pad_from_id(Some(&pad));
-        self.osk.state.move_focus(direction);
+        if self.osk.state.view_mode == crate::ui::osk::OskViewMode::SttCandidates {
+            self.move_stt_selection(direction);
+        } else {
+            self.osk.state.move_focus(direction);
+        }
         self.play_ui_cue(UiSoundKind::Nav);
         self.haptic_pad_serial = previous_haptic;
         Task::none()
@@ -284,6 +288,17 @@ impl App {
         let previous_haptic = self.haptic_pad_serial.take();
         self.set_haptic_pad_from_id(Some(&action.pad));
         self.play_ui_cue(UiSoundKind::Action);
+
+        if self.osk.state.view_mode == crate::ui::osk::OskViewMode::SttCandidates {
+            let task = match action.button {
+                PadButton::Cross => self.confirm_stt_selection(),
+                PadButton::Circle => self.cancel_stt_layer("pad_cancel"),
+                _ => Task::none(),
+            };
+            self.haptic_pad_serial = previous_haptic;
+            return task;
+        }
+
         let mut outputs: Vec<Output> = Vec::new();
         let mut close = false;
         let mut task = Task::none();
@@ -492,24 +507,102 @@ impl App {
         Task::none()
     }
 
-    pub(crate) fn toggle_osk_dictation(&mut self) -> Task<Message> {
-        match &self.osk.state.dictation {
-            crate::ui::osk::DictationStatus::Listening
-            | crate::ui::osk::DictationStatus::Processing => self.stop_osk_dictation("user_toggle"),
-            _ => self.start_osk_dictation(),
+    fn move_stt_selection(&mut self, direction: Dir) {
+        use crate::ui::osk::SttPhase;
+        let stt = &mut self.osk.state.stt;
+        let count = match stt.phase {
+            SttPhase::Reviewing => stt.candidates.len(),
+            SttPhase::NoSpeech | SttPhase::Error(_) => 2, // Retry / Back
+            SttPhase::Listening => 0,
+        };
+        if count == 0 {
+            return;
+        }
+        match direction {
+            Dir::Up => {
+                stt.selected = stt.selected.saturating_sub(1);
+            }
+            Dir::Down => {
+                if stt.selected + 1 < count {
+                    stt.selected += 1;
+                }
+            }
+            Dir::Left | Dir::Right => {}
         }
     }
 
-    fn start_osk_dictation(&mut self) -> Task<Message> {
+    fn confirm_stt_selection(&mut self) -> Task<Message> {
+        use crate::ui::osk::SttPhase;
+        match self.osk.state.stt.phase.clone() {
+            SttPhase::Reviewing => {
+                let idx = self.osk.state.stt.selected;
+                let Some(candidate) = self.osk.state.stt.candidates.get(idx).cloned() else {
+                    return Task::none();
+                };
+                crate::platform::trace::event(
+                    crate::platform::trace::Lane::Platform,
+                    "osk.stt.commit",
+                )
+                .field("index", idx as i64)
+                .field("len", candidate.text.chars().count() as i64)
+                .emit();
+                let _ = self.stop_osk_dictation("commit");
+                self.osk.state.exit_stt_layer();
+                self.apply_osk_text(&candidate.text)
+            }
+            SttPhase::NoSpeech | SttPhase::Error(_) => {
+                // 0 = Retry, 1 = Back
+                if self.osk.state.stt.selected == 0 {
+                    crate::platform::trace::event(
+                        crate::platform::trace::Lane::Platform,
+                        "osk.stt.retry",
+                    )
+                    .emit();
+                    let _ = self.stop_osk_dictation("retry");
+                    return self.start_osk_dictation_one_shot();
+                }
+                self.cancel_stt_layer("back")
+            }
+            SttPhase::Listening => Task::none(),
+        }
+    }
+
+    fn cancel_stt_layer(&mut self, reason: &str) -> Task<Message> {
+        if self.osk.state.view_mode != crate::ui::osk::OskViewMode::SttCandidates {
+            return Task::none();
+        }
+        crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.stt.cancel")
+            .field("reason", reason)
+            .emit();
+        let _ = self.stop_osk_dictation(reason);
+        self.osk.state.exit_stt_layer();
+        Task::none()
+    }
+
+    pub(crate) fn toggle_osk_dictation(&mut self) -> Task<Message> {
+        if self.osk.state.view_mode == crate::ui::osk::OskViewMode::SttCandidates {
+            // One-shot flow: STT layer is already active; ignore Mic toggle.
+            return Task::none();
+        }
+        self.start_osk_dictation_one_shot()
+    }
+
+    fn start_osk_dictation_one_shot(&mut self) -> Task<Message> {
         if !self.osk.state.open {
             return Task::none();
         }
         let _ = self.stop_osk_dictation("restart");
+        self.osk.state.enter_stt_layer();
+        self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
+        crate::platform::trace::event(
+            crate::platform::trace::Lane::Platform,
+            "osk.stt.enter_layer",
+        )
+        .field("target", self.osk.state.host_label)
+        .emit();
+
         let (handle, stream) = crate::speech::start();
         self.osk.speech = Some(handle);
-        self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
-        self.osk.state.dictation_hypothesis.clear();
-        self.osk.state.dictation_level = 0.0;
         crate::platform::trace::event(
             crate::platform::trace::Lane::Platform,
             "osk.dictation.start",
@@ -548,6 +641,7 @@ impl App {
 
     pub(crate) fn on_osk_speech(&mut self, event: crate::speech::SpeechEvent) -> Task<Message> {
         use crate::speech::SpeechEvent;
+        use crate::ui::osk::{OskViewMode, SttPhase};
         if !self.osk.state.open {
             // OSK closed; ignore late events and ensure worker is gone.
             if matches!(event, SpeechEvent::Stopped | SpeechEvent::Error(_)) {
@@ -575,24 +669,22 @@ impl App {
                     crate::platform::trace::Lane::Platform,
                     "osk.dictation.hypothesis",
                 )
-                .field("len", text.chars().count())
+                .field("len", text.chars().count() as i64)
                 .emit();
                 Task::none()
             }
             SpeechEvent::Result(text) => {
-                self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
-                self.osk.state.dictation_hypothesis.clear();
-                crate::platform::trace::event(
-                    crate::platform::trace::Lane::Platform,
-                    "osk.dictation.result",
-                )
-                .field("len", text.chars().count())
-                .emit();
-                if text.trim().is_empty() {
-                    return Task::none();
-                }
-                self.apply_osk_text(&text)
+                let candidates = if text.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![crate::speech::SpeechCandidate {
+                        text,
+                        confidence: None,
+                    }]
+                };
+                self.on_osk_speech_candidates(candidates)
             }
+            SpeechEvent::ResultCandidates(candidates) => self.on_osk_speech_candidates(candidates),
             SpeechEvent::Level(level) => {
                 self.osk.state.dictation_level = level.clamp(0.0, 1.0);
                 Task::none()
@@ -607,14 +699,28 @@ impl App {
                 self.osk.speech = None;
                 self.osk.state.dictation_hypothesis.clear();
                 self.osk.state.dictation_level = 0.0;
-                self.osk.state.dictation = crate::ui::osk::DictationStatus::Error(err);
+                if self.osk.state.view_mode == OskViewMode::SttCandidates {
+                    self.osk.state.dictation = crate::ui::osk::DictationStatus::Idle;
+                    self.osk.state.stt.phase = SttPhase::Error(err);
+                    self.osk.state.stt.candidates.clear();
+                    self.osk.state.stt.selected = 0;
+                } else {
+                    self.osk.state.dictation = crate::ui::osk::DictationStatus::Error(err);
+                }
                 Task::none()
             }
             SpeechEvent::Stopped => {
                 self.osk.speech = None;
                 self.osk.state.dictation_hypothesis.clear();
                 self.osk.state.dictation_level = 0.0;
-                if matches!(
+                if self.osk.state.view_mode == OskViewMode::SttCandidates
+                    && matches!(self.osk.state.stt.phase, SttPhase::Listening)
+                {
+                    self.osk.state.dictation = crate::ui::osk::DictationStatus::Idle;
+                    self.osk.state.stt.phase = SttPhase::NoSpeech;
+                    self.osk.state.stt.candidates.clear();
+                    self.osk.state.stt.selected = 0;
+                } else if matches!(
                     self.osk.state.dictation,
                     crate::ui::osk::DictationStatus::Listening
                         | crate::ui::osk::DictationStatus::Processing
@@ -630,6 +736,46 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    fn on_osk_speech_candidates(
+        &mut self,
+        candidates: Vec<crate::speech::SpeechCandidate>,
+    ) -> Task<Message> {
+        use crate::ui::osk::{OskViewMode, SttPhase};
+        let candidates: Vec<crate::speech::SpeechCandidate> = candidates
+            .into_iter()
+            .filter(|c| !c.text.trim().is_empty())
+            .collect();
+        crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.stt.candidates")
+            .field("count", candidates.len() as i64)
+            .emit();
+
+        // One-shot: stop active capture once we have a final result to review.
+        let _ = self.stop_osk_dictation("result");
+
+        if self.osk.state.view_mode != OskViewMode::SttCandidates {
+            // If a final result arrives while OSK is open (e.g. replay/manual
+            // injection), enter the STT layer to present it for explicit choice.
+            if candidates.is_empty() {
+                return Task::none();
+            }
+            self.osk.state.enter_stt_layer();
+            self.osk.state.dictation = crate::ui::osk::DictationStatus::Idle;
+        }
+
+        if candidates.is_empty() {
+            self.osk.state.stt.phase = SttPhase::NoSpeech;
+            self.osk.state.stt.candidates.clear();
+            self.osk.state.stt.selected = 0;
+        } else {
+            self.osk.state.stt.phase = SttPhase::Reviewing;
+            self.osk.state.stt.candidates = candidates;
+            self.osk.state.stt.selected = 0;
+        }
+        self.osk.state.dictation_hypothesis.clear();
+        self.osk.state.dictation_level = 0.0;
+        Task::none()
     }
 }
 

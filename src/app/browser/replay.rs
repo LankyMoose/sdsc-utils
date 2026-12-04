@@ -776,7 +776,10 @@ impl App {
             "osk.close" => self.close_osk("replay"),
             #[cfg(debug_assertions)]
             "osk.dictation" => {
-                let event = if let Some(text) =
+                let event = if let Some(candidates) = step.params.get("candidates") {
+                    let candidates = crate::speech::parse_candidates_json(candidates);
+                    crate::speech::SpeechEvent::ResultCandidates(candidates)
+                } else if let Some(text) =
                     step.params.get("text").and_then(serde_json::Value::as_str)
                 {
                     crate::speech::SpeechEvent::Result(text.to_string())

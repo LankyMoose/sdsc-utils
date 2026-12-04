@@ -2,7 +2,7 @@
 
 <!-- check-docs: allow-missing -->
 
-**Status:** proposed · **Last verified:** 2026-12-04  
+**Status:** implemented (needs real-mic QA) · **Last verified:** 2026-12-05  
 **When to read:** redesigning OSK dictation to stop auto-committing final results, adding a candidate/alternatives picker UI, or changing Vosk recognizer output handling.  
 **Contracts:** [shell.md](../agent/shell.md), [navigation.md](../agent/navigation.md), [rendering.md](../agent/rendering.md), [testing.md](../agent/testing.md)  
 **Related:** [speech-dlc.md](speech-dlc.md) (runtime/model DLC, Vosk backend, current dictation UX baseline)
@@ -191,3 +191,10 @@ Document final mapping in implementation notes; update `navigation.md` only if i
 3. **App integration:** wire speech events into one-shot flow, remove auto-commit on final result, commit selected candidate via `apply_osk_text`, always return to keyboard on exit.
 4. **Mock/replay + QA:** extend env/replay, add traces, update/add tests for one-shot transitions.
 5. **Polish:** hints, empty/error UX, focus restoration, wrapping/overflow, confidence-label decision.
+
+## Implementation notes (2026-12-05)
+
+- `SpeechEvent::ResultCandidates` + `SpeechCandidate` added; backend sets `vosk_recognizer_set_max_alternatives(3)` and parses Vosk `alternatives[]` / MBR `text` JSON into ranked candidates.
+- OSK now has a one-shot STT layer (`OskViewMode::SttCandidates`): Mic enters listening, final candidates replace the keyboard grid, D-pad selects, Cross commits selected candidate, Circle cancels/back. No auto-commit.
+- `SDSC_MOCK_STT_CANDIDATES` (JSON or `|`-delimited) and replay `osk.dictation.candidates` supported; legacy `text` maps to a single candidate requiring explicit commit.
+- Real-mic QA still needed (confidence usefulness, endpoint timing, small-model alternatives quality).
