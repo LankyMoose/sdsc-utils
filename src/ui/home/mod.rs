@@ -572,6 +572,8 @@ pub struct State {
     pub speech_installing: Option<SpeechInstallKind>,
     pub speech_install_progress: EngineProgress,
     pub speech_install_error: Option<String>,
+    /// One-shot consent arm for default remote model download.
+    pub speech_model_consent_armed: bool,
     /// Home shell settings screen.
     pub settings_open: bool,
     pub settings_focus: usize,
@@ -640,6 +642,7 @@ impl Default for State {
             speech_installing: None,
             speech_install_progress: EngineProgress::default(),
             speech_install_error: None,
+            speech_model_consent_armed: false,
             settings_open: false,
             settings_focus: 0,
             settings_menu: None,
@@ -1067,6 +1070,7 @@ impl State {
         self.apps_info = None;
         self.info_scroll_y = 0.0;
         self.install_error = None;
+        self.speech_model_consent_armed = false;
         // Settings owns the screen; a Triangle hold started on the dock must
         // not complete behind it.
         self.reset_triangle_hold();
@@ -1076,6 +1080,7 @@ impl State {
         self.settings_open = false;
         self.settings_focus = 0;
         self.settings_menu = None;
+        self.speech_model_consent_armed = false;
     }
 
     /// Dynamic visibility: sliders disappear with their master toggle; the
@@ -1138,6 +1143,7 @@ impl State {
         );
         if outcome.moved() {
             self.settings_focus = rows[position];
+            self.speech_model_consent_armed = false;
         }
         outcome
     }
@@ -1181,7 +1187,11 @@ impl State {
             "Installed".to_string()
         } else if let Some(err) = &self.speech_install_error {
             if self.speech_installing.is_none() {
-                format!("Error: {err}")
+                if self.speech_model_consent_armed {
+                    "Confirm download".to_string()
+                } else {
+                    format!("Error: {err}")
+                }
             } else {
                 "Not installed".to_string()
             }
@@ -2359,6 +2369,9 @@ fn speech_row_subtitle(default: &str, kind: Option<SpeechInstallKind>, state: &S
     if let Some(err) = &state.speech_install_error {
         let err = err.trim();
         if !err.is_empty() {
+            if state.speech_model_consent_armed && kind == Some(SpeechInstallKind::Model) {
+                return err.to_string();
+            }
             return format!("{default} - {err}");
         }
     }
@@ -2582,7 +2595,7 @@ fn settings_row_labels<'a>(
             text(helper)
                 .size(14.0)
                 .color(theme::scale_alpha(theme::DIM, fade))
-                .wrapping(Wrapping::None),
+                .wrapping(Wrapping::Word),
         );
     }
     col.into()
@@ -2697,7 +2710,7 @@ fn settings_slider_row<'a>(
             text(helper)
                 .size(14.0)
                 .color(theme::scale_alpha(theme::DIM, fade))
-                .wrapping(Wrapping::None),
+                .wrapping(Wrapping::Word),
         );
     }
     container(content)

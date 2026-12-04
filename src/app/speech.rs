@@ -50,6 +50,31 @@ impl App {
             }
         };
 
+        if kind == crate::ui::home::SpeechInstallKind::Model
+            && !self.home_state.speech_model_consent_armed
+            && speech_model_uses_default_source()
+            && let SpeechManifest::Model(m) = &manifest
+        {
+            let mb = (m.size as f64 / (1024.0 * 1024.0)).round() as u64;
+            self.home_state.speech_install_error = Some(format!(
+                "Download {} ({mb} MB, {}, {}). Press Confirm again to install.",
+                m.id,
+                if m.license.is_empty() {
+                    "license unknown"
+                } else {
+                    &m.license
+                },
+                if m.source.is_empty() {
+                    "source unknown"
+                } else {
+                    &m.source
+                },
+            ));
+            self.home_state.speech_model_consent_armed = true;
+            return Task::none();
+        }
+        self.home_state.speech_model_consent_armed = false;
+
         self.home_state.speech_install_error = None;
         self.home_state.speech_installing = Some(kind);
         self.home_state.speech_install_progress = crate::ui::home::EngineProgress {
@@ -158,6 +183,7 @@ impl App {
         if generation != self.speech_install_generation {
             return Task::none();
         }
+        self.home_state.speech_model_consent_armed = false;
         match outcome {
             SpeechInstallOutcome::Installed { kind, path } => {
                 self.home_state.speech_installing = None;
@@ -210,10 +236,17 @@ fn speech_runtime_manifest() -> Result<SpeechManifest, String> {
     let url = std::env::var("SDSC_VOSK_RUNTIME_URL").unwrap_or_default();
     let url = url.trim().to_string();
     if url.is_empty() {
-        return Err(
-            "Speech runtime is not configured. Set SDSC_VOSK_RUNTIME_URL and SDSC_VOSK_RUNTIME_SHA256 (or SDSC_VOSK_RUNTIME_MANIFEST_URL)."
-                .to_string(),
-        );
+        // Built-in default: official Vosk win64 runtime. Separate from model.
+        return Ok(SpeechManifest::Runtime(
+            crate::speech::install::RuntimeManifest {
+                version: "0.3.45".to_string(),
+                url: "https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-win64-0.3.45.zip"
+                    .to_string(),
+                sha256: "f1dcc9cca460630f81ea8f71794f69c80bed6556d2a4e6237b5785e1d2dff34b"
+                    .to_string(),
+                size: 14_882_445,
+            },
+        ));
     }
     let sha256 = resolve_sha256(&url, "SDSC_VOSK_RUNTIME_SHA256")?;
     Ok(SpeechManifest::Runtime(
@@ -239,10 +272,20 @@ fn speech_model_manifest() -> Result<SpeechManifest, String> {
     let url = std::env::var("SDSC_VOSK_MODEL_URL").unwrap_or_default();
     let url = url.trim().to_string();
     if url.is_empty() {
-        return Err(
-            "Speech model is not configured. Set SDSC_VOSK_MODEL_URL and SDSC_VOSK_MODEL_SHA256 (or SDSC_VOSK_MODEL_MANIFEST_URL)."
-                .to_string(),
-        );
+        // Built-in default: small English model. License/size shown before install.
+        return Ok(SpeechManifest::Model(
+            crate::speech::install::ModelManifest {
+                id: "vosk-model-small-en-us-0.15".to_string(),
+                language: "en-us".to_string(),
+                url: "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+                    .to_string(),
+                sha256: "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"
+                    .to_string(),
+                size: 41_205_931,
+                license: "Apache-2.0".to_string(),
+                source: "https://alphacephei.com/vosk/models".to_string(),
+            },
+        ));
     }
     let sha256 = resolve_sha256(&url, "SDSC_VOSK_MODEL_SHA256")?;
     let id = std::env::var("SDSC_VOSK_MODEL_ID").unwrap_or_else(|_| "vosk-model".to_string());
@@ -257,6 +300,12 @@ fn speech_model_manifest() -> Result<SpeechManifest, String> {
             source: std::env::var("SDSC_VOSK_MODEL_SOURCE").unwrap_or_default(),
         },
     ))
+}
+
+fn speech_model_uses_default_source() -> bool {
+    let manifest_url = std::env::var("SDSC_VOSK_MODEL_MANIFEST_URL").unwrap_or_default();
+    let model_url = std::env::var("SDSC_VOSK_MODEL_URL").unwrap_or_default();
+    manifest_url.trim().is_empty() && model_url.trim().is_empty()
 }
 
 fn fetch_manifest_text(url: &str) -> Result<String, String> {
