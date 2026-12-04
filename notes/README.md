@@ -51,6 +51,8 @@ the file/token index, then the owning contract.
 | [browser-security-phase3.md](work/browser-security-phase3.md) | Deferred: cosmetic filtering, list updates, decision UI, safe browsing. |
 | [hot-enumeration-freeze.md](work/hot-enumeration-freeze.md) | Mitigated/latent: second-pad discovery while input is hot. |
 | [speech-dlc.md](work/speech-dlc.md) | Proposed: local Vosk STT as a speech service, dynamic DLC runtime + separate model installs, no WinRT fallback. |
+| [osk-stt-candidates.md](work/osk-stt-candidates.md) | Proposed: replace OSK dictation auto-commit with an STT candidate layer (confidence-ranked alternatives, explicit commit/cancel). |
+| [speech-mic-normalization.md](work/speech-mic-normalization.md) | Proposed: fix quiet/left-only mic STT input with dominant-channel selection and software gain/AGC before Vosk. |
 | [ui-refresh.md](work/ui-refresh.md) | In progress: remaining popup/Settings/toast restyle phases. |
 
 ## Conventions
