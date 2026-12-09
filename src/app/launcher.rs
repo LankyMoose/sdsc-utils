@@ -43,12 +43,11 @@ use std::time::{Duration, Instant};
 /// OSK text session for Launcher manual-add fields.
 pub(crate) struct LauncherManualOskSession {
     field: launcher_view::ManualField,
-    hotwords: Vec<String>,
 }
 
 impl LauncherManualOskSession {
-    pub(crate) fn new(field: launcher_view::ManualField, hotwords: Vec<String>) -> Self {
-        Self { field, hotwords }
+    pub(crate) fn new(field: launcher_view::ManualField) -> Self {
+        Self { field }
     }
 }
 
@@ -57,18 +56,6 @@ impl crate::app::osk::OskSession for LauncherManualOskSession {
         match self.field {
             launcher_view::ManualField::Title => crate::ui::osk::LABEL_LAUNCHER_MANUAL_TITLE,
             launcher_view::ManualField::Args => crate::ui::osk::LABEL_LAUNCHER_MANUAL_ARGS,
-        }
-    }
-
-    fn context(&self) -> crate::app::osk::OskContext {
-        // Title fields name games; bias dictation toward the library.
-        // Args are flags/paths: no hotwords.
-        match self.field {
-            launcher_view::ManualField::Title => crate::app::osk::OskContext {
-                kind: crate::app::osk::OskFieldKind::Text,
-                hotwords: self.hotwords.clone(),
-            },
-            launcher_view::ManualField::Args => crate::app::osk::OskContext::plain(),
         }
     }
 
@@ -746,8 +733,7 @@ impl App {
                     self.apply_action_outcome(ActionOutcome::Accepted {
                         cue: NavCue::Action,
                     });
-                    let hotwords = self.game_titles_by_recency();
-                    self.request_osk_open(Box::new(LauncherManualOskSession::new(field, hotwords)))
+                    self.request_osk_open(Box::new(LauncherManualOskSession::new(field)))
                 } else {
                     Task::none()
                 }

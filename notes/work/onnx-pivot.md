@@ -20,7 +20,7 @@ OSK dictation needs an offline engine with a path to predictive text for users w
 - **Clean-slate layout, no migration.** No compat shims for pre-release `lib/vosk` or `cef-engine-*` paths.
 - **No auto-commit, same as STT candidates.** Predictive suggestions follow the candidate UX contract: explicit commit only, Circle dismisses.
 - **Single-candidate sherpa (decided 2026-12-09).** Sherpa exposes 1-best only; finalized output maps to a one-item `ResultCandidates` list. No n-best emulation via re-decode.
-- **OSK context carries hotwords (landed 2026-12-09).** `request_osk_open` takes the session's `OskContext { kind, hotwords }` (URL bar: spoken history domains; manual title: game titles). Hotwords flow into `speech::start` → per-session `speech-hotwords.txt` (uppercased) → beam search; empty list keeps greedy. Field kind (`text`/`url`) is recorded + traced for future per-kind behavior.</atem: ...
+- **OSK context carries hotwords (landed 2026-12-09).** `request_osk_open` takes the session's `OskContext { kind, hotwords }` (URL bar: spoken history domains). Hotwords flow into `speech::start` → per-session `speech-hotwords.txt` (uppercased) → beam search; empty list keeps greedy. Field kind (`text`/`url`) is recorded + traced for future per-kind behavior.</atem: ...
 [truncated 560 chars]
 
 ## Current baseline (code)
