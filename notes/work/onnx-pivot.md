@@ -83,10 +83,12 @@ Exact names TBD; each engine keeps its own `lib\<area>\...` folder.
 - Contextual hotwords: OSK sessions supply phrases; non-empty list switches the session to `modified_beam_search` with a `hotwords_score` spike default of 1.5, else greedy.
 - Pending: shared `ort\runtimes\<ver>\onnxruntime.dll` convergence + `AddDllDirectory` handling and CEF coexistence audit.
 
-### 3. DLC + Settings (open; Home speech section removed meanwhile)
+### 3. DLC + Settings (landed 2026-12-10)
 
-- Home Settings speech install/manage rows removed with the Vosk backend. STT currently resolves via `SDSC_SHERPA_*` env only; OSK reports actionable "not configured" errors otherwise.
-- To re-add: ORT runtime + sherpa runtime/model manifests, versioned dirs, current pointers, stale cleanup, consent copy, Home Settings rows. Reuse `install.rs` types; re-add download/verify/extract driven by sherpa file-set manifests (HF per-file SHA-256 pinnable).
+- Home Settings speech rows re-added: engine + model rows with status/install/cancel/progress, consent-before-download. No model picker (single default model).
+- `install_sherpa_runtime` (shared-MT tarball, pinned SHA-256) + `install_sherpa_model` (per-file download with HF SHAs) under `lib/sherpa/...`, versioned dirs, `current-*` pointers, stale cleanup on replace.
+- Sherpa resolution order: `SDSC_SHERPA_*` env override, then APPDATA DLC store.
+- Pending: shared `ort\runtimes\<ver>\` convergence (runtime currently ships ORT inside the sherpa payload); `AddDllDirectory` handling and CEF coexistence audit.
 
 ### 4. Predictive text v1 (no ONNX required)
 
