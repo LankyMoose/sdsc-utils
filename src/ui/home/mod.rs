@@ -341,6 +341,13 @@ impl ManagedApp {
     }
 }
 
+/// Which speech payload an in-flight install targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeechInstallKind {
+    Runtime,
+    Model,
+}
+
 /// Install/uninstall phases shown by Home. Mirrors the installer's
 /// progress events without coupling `ui` to the CEF-only module (UI-only
 /// builds compile this).
@@ -444,13 +451,15 @@ impl AppAction {
 /// Rows in Home shell settings screen. The download cap is Home policy for
 /// every standalone install, not a Browser-specific option. Auto open is Home
 /// policy too, so it lives here rather than in the Launcher drawer.
-pub const SETTINGS_ROWS: [&str; 6] = [
+pub const SETTINGS_ROWS: [&str; 8] = [
     "Auto open",
     "UI sounds",
     "Volume",
     "Controller haptics",
     "Strength",
     "Download speed",
+    "Speech engine",
+    "Speech model",
 ];
 
 /// Settings row indices used by the view and the App's apply path.
@@ -460,6 +469,8 @@ pub const SETTINGS_VOLUME: usize = 2;
 pub const SETTINGS_HAPTICS: usize = 3;
 pub const SETTINGS_STRENGTH: usize = 4;
 pub const SETTINGS_DOWNLOAD: usize = 5;
+pub const SETTINGS_SPEECH_ENGINE: usize = 6;
+pub const SETTINGS_SPEECH_MODEL: usize = 7;
 
 /// A committed dropdown choice. Kept pure so the App owns applying prefs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,6 +567,12 @@ pub struct State {
     pub engine_managed: bool,
     /// An update is on disk but the old CEF remains loaded until restart.
     pub engine_restart_required: bool,
+    pub speech_runtime_ready: bool,
+    pub speech_model_ready: bool,
+    pub speech_installing: Option<SpeechInstallKind>,
+    pub speech_install_progress: EngineProgress,
+    pub speech_install_error: Option<String>,
+    pub speech_model_consent_armed: bool,
     /// Home shell settings screen.
     pub settings_open: bool,
     pub settings_focus: usize,
@@ -619,6 +636,12 @@ impl Default for State {
             engine_update_ready: false,
             engine_managed: false,
             engine_restart_required: false,
+            speech_runtime_ready: false,
+            speech_model_ready: false,
+            speech_installing: None,
+            speech_install_progress: EngineProgress::default(),
+            speech_install_error: None,
+            speech_model_consent_armed: false,
             settings_open: false,
             settings_focus: 0,
             settings_menu: None,
@@ -1046,6 +1069,7 @@ impl State {
         self.apps_info = None;
         self.info_scroll_y = 0.0;
         self.install_error = None;
+        self.speech_model_consent_armed = false;
         // Settings owns the screen; a Triangle hold started on the dock must
         // not complete behind it.
         self.reset_triangle_hold();
@@ -1055,6 +1079,7 @@ impl State {
         self.settings_open = false;
         self.settings_focus = 0;
         self.settings_menu = None;
+        self.speech_model_consent_armed = false;
     }
 
     /// Dynamic visibility: sliders disappear with their master toggle; the
@@ -1064,7 +1089,11 @@ impl State {
             SETTINGS_VOLUME => self.sound_enabled,
             SETTINGS_STRENGTH => self.haptics_enabled,
             SETTINGS_DOWNLOAD => self.download_cap_available,
-            SETTINGS_AUTO_OPEN | SETTINGS_SOUNDS | SETTINGS_HAPTICS => true,
+            SETTINGS_AUTO_OPEN
+            | SETTINGS_SOUNDS
+            | SETTINGS_HAPTICS
+            | SETTINGS_SPEECH_ENGINE
+            | SETTINGS_SPEECH_MODEL => true,
             _ => false,
         }
     }
@@ -1125,8 +1154,67 @@ impl State {
             SETTINGS_HAPTICS => (if self.haptics_enabled { "On" } else { "Off" }).to_string(),
             SETTINGS_STRENGTH => format!("{}%", self.haptics_strength),
             SETTINGS_DOWNLOAD => download_limit_label(self.download_limit_kbps),
+            SETTINGS_SPEECH_ENGINE => self.speech_engine_status(),
+            SETTINGS_SPEECH_MODEL => self.speech_model_status(),
             _ => String::new(),
         }
+    }
+
+    pub fn speech_engine_status(&self) -> String {
+        if self.speech_installing == Some(SpeechInstallKind::Runtime) {
+            return self.speech_install_progress.label().to_string();
+        }
+        if self.speech_runtime_ready {
+            "Installed".to_string()
+        } else if let Some(err) = &self.speech_install_error {
+            if self.speech_installing.is_none() {
+                format!("Error: {err}")
+            } else {
+                "Not installed".to_string()
+            }
+        } else {
+            "Not installed".to_string()
+        }
+    }
+
+    pub fn speech_model_status(&self) -> String {
+        if self.speech_installing == Some(SpeechInstallKind::Model) {
+            return self.speech_install_progress.label().to_string();
+        }
+        if self.speech_model_ready {
+            "Installed".to_string()
+        } else if let Some(err) = &self.speech_install_error {
+            if self.speech_installing.is_none() {
+                if self.speech_model_consent_armed {
+                    "Confirm download".to_string()
+                } else {
+                    format!("Error: {err}")
+                }
+            } else {
+                "Not installed".to_string()
+            }
+        } else {
+            "Not installed".to_string()
+        }
+    }
+
+    pub fn sync_speech_status(&mut self) {
+        let data = crate::persist::paths::data_dir();
+        let runtimes = crate::speech::sherpa_paths::runtimes_dir(&data);
+        let models = crate::speech::sherpa_paths::models_dir(&data);
+        self.speech_runtime_ready = crate::speech::sherpa_paths::read_pointer(
+            &data,
+            &crate::speech::sherpa_paths::current_runtime_file(&data),
+            &runtimes,
+        )
+        .is_some_and(|d| crate::speech::sherpa_paths::validate_runtime_dir(&d));
+        self.speech_model_ready = crate::speech::sherpa_paths::read_pointer(
+            &data,
+            &crate::speech::sherpa_paths::current_model_file(&data),
+            &models,
+        )
+        .and_then(|d| crate::speech::sherpa_paths::find_model_files(&d))
+        .is_some();
     }
 
     pub fn set_settings(
@@ -2187,6 +2275,10 @@ fn settings_layout(state: &State) -> Vec<SettingsLayoutItem> {
                 items.push(SettingsLayoutItem::Gap);
                 items.push(SettingsLayoutItem::Section("App installs"));
             }
+            SETTINGS_SPEECH_ENGINE => {
+                items.push(SettingsLayoutItem::Gap);
+                items.push(SettingsLayoutItem::Section("Speech dictation"));
+            }
             _ => {}
         }
         items.push(SettingsLayoutItem::Row(i));
@@ -2264,6 +2356,26 @@ fn settings_menu_overlay_y(state: &State, row: usize, card_h: f32) -> f32 {
     )
 }
 
+/// Subtitle for a speech row: live install progress, else the stored
+/// error/consent message, else the default text.
+fn speech_row_subtitle(default: &str, state: &State) -> String {
+    if state.speech_installing.is_some() {
+        let p = &state.speech_install_progress;
+        if let Some(total) = p.bytes_total.filter(|total| *total > 0) {
+            let pct = (p.bytes_done as f64 / total as f64 * 100.0).round() as u32;
+            return format!("{} {pct}%", p.label());
+        }
+        return p.label().to_string();
+    }
+    if let Some(err) = &state.speech_install_error {
+        let err = err.trim();
+        if !err.is_empty() {
+            return err.to_string();
+        }
+    }
+    default.to_string()
+}
+
 fn settings_view<'a>(state: &'a State, stage_w: f32, fade: f32) -> Element<'a, HomeMessage> {
     let card_w = (stage_w - 32.0).clamp(340.0, HOME_WIDTH);
     let mut rows = column![].spacing(SETTINGS_ITEM_GAP).width(Fill);
@@ -2308,6 +2420,23 @@ fn settings_view<'a>(state: &'a State, stage_w: f32, fade: f32) -> Element<'a, H
                     SETTINGS_DOWNLOAD => settings_selector_row(
                         SETTINGS_ROWS[i],
                         Some("Applies to apps installed outside the Store".to_string()),
+                        &state.settings_value(i),
+                        focused,
+                        fade,
+                    ),
+                    SETTINGS_SPEECH_ENGINE => settings_selector_row(
+                        SETTINGS_ROWS[i],
+                        Some(speech_row_subtitle(
+                            "Local sherpa runtime (no cloud)",
+                            state,
+                        )),
+                        &state.settings_value(i),
+                        focused,
+                        fade,
+                    ),
+                    SETTINGS_SPEECH_MODEL => settings_selector_row(
+                        SETTINGS_ROWS[i],
+                        Some(speech_row_subtitle("Speech model (~73 MB download)", state)),
                         &state.settings_value(i),
                         focused,
                         fade,
@@ -3335,9 +3464,15 @@ mod tests {
         assert!(!state.settings_visible(SETTINGS_DOWNLOAD));
         assert!(state.settings_visible(SETTINGS_STRENGTH));
         state.settings_focus = SETTINGS_STRENGTH;
-        // Download cap is hidden and nothing follows it: down is rejected.
+        // Download cap is hidden, but speech rows follow it: engine, model, stop.
+        assert!(state.settings_move(1).moved());
+        assert_eq!(state.settings_focus, SETTINGS_SPEECH_ENGINE);
+        assert!(state.settings_move(1).moved());
+        assert_eq!(state.settings_focus, SETTINGS_SPEECH_MODEL);
         assert!(!state.settings_move(1).moved());
-        assert_eq!(state.settings_focus, SETTINGS_STRENGTH);
+        assert_eq!(state.settings_focus, SETTINGS_SPEECH_MODEL);
+        assert!(state.settings_move(-1).moved());
+        assert_eq!(state.settings_focus, SETTINGS_SPEECH_ENGINE);
     }
 
     #[test]

@@ -861,6 +861,7 @@ impl App {
         );
         self.home_state.show_all_controllers = self.session.prefs.show_all_controllers;
         self.home_state.download_cap_available = !crate::platform::packaged::is_packaged();
+        self.sync_speech_status();
         self.home_state.clamp_settings_focus();
     }
 
@@ -925,6 +926,26 @@ impl App {
                 let task = self.apply_ui_haptics_strength(strength);
                 self.sync_home_settings();
                 task
+            }
+            home_view::SETTINGS_SPEECH_ENGINE => {
+                self.play_home_settings_cue(row, UiSoundKind::Action);
+                if self.home_state.speech_installing
+                    == Some(crate::ui::home::SpeechInstallKind::Runtime)
+                {
+                    self.cancel_speech_install()
+                } else {
+                    self.start_speech_runtime_install()
+                }
+            }
+            home_view::SETTINGS_SPEECH_MODEL => {
+                self.play_home_settings_cue(row, UiSoundKind::Action);
+                if self.home_state.speech_installing
+                    == Some(crate::ui::home::SpeechInstallKind::Model)
+                {
+                    self.cancel_speech_install()
+                } else {
+                    self.start_speech_model_install()
+                }
             }
             _ => Task::none(),
         }
