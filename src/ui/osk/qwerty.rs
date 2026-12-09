@@ -137,6 +137,18 @@ impl QwertyKeyboard {
             .unwrap_or(OskKey::Close)
     }
 
+    /// Grid position of the focus cursor as (row, col).
+    pub fn focus_pos(&self) -> (usize, usize) {
+        let mut start = 0;
+        for (r, row) in self.rows().iter().enumerate() {
+            if self.focus < start + row.len() {
+                return (r, self.focus - start);
+            }
+            start += row.len();
+        }
+        (0, 0)
+    }
+
     pub fn move_focus(&mut self, direction: Dir) {
         let rows = self.rows();
         let mut start = 0;
@@ -228,5 +240,16 @@ mod tests {
         assert_ne!(qwerty.focus_key(), OskKey::Char('q'));
         qwerty.reset();
         assert_eq!(qwerty.focus_key(), OskKey::Char('q'));
+    }
+
+    #[test]
+    fn focus_pos_tracks_rows_and_cols() {
+        let mut qwerty = QwertyKeyboard::new();
+        assert_eq!(qwerty.focus_pos(), (0, 0));
+        qwerty.move_focus(Dir::Down);
+        qwerty.move_focus(Dir::Right);
+        qwerty.move_focus(Dir::Right);
+        assert_eq!(qwerty.focus_pos(), (1, 2));
+        assert_eq!(qwerty.focus_key(), OskKey::Char('d'));
     }
 }

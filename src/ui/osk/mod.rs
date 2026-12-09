@@ -78,6 +78,11 @@ pub struct SttCandidateUi {
     pub selected: usize,
 }
 
+/// Maximum completions shown in the suggestion strip.
+pub const SUGGESTION_LIMIT: usize = 3;
+/// Rolling typed-text window kept for prefix extraction (chars).
+pub const MAX_CONTEXT_CHARS: usize = 128;
+
 /// Text/control output from the keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
@@ -114,6 +119,13 @@ pub struct OskState {
     pub view_mode: OskViewMode,
     /// Candidate-selection state while in STT layer.
     pub stt: SttCandidateUi,
+    /// Rolling buffer of OSK-committed text for prefix extraction.
+    /// Approximate: host edits outside the OSK are not tracked.
+    pub typed_context: String,
+    /// Current word completions for the trailing prefix (Keyboard mode).
+    pub suggestions: Vec<String>,
+    /// Strip focus index. `None` means the QWERTY grid owns focus.
+    pub suggest_focus: Option<usize>,
 }
 
 impl OskState {
@@ -127,6 +139,9 @@ impl OskState {
             dictation_level: 0.0,
             view_mode: OskViewMode::Keyboard,
             stt: SttCandidateUi::default(),
+            typed_context: String::new(),
+            suggestions: Vec::new(),
+            suggest_focus: None,
         }
     }
 
@@ -149,6 +164,9 @@ impl OskState {
         self.dictation_level = 0.0;
         self.view_mode = OskViewMode::Keyboard;
         self.stt = SttCandidateUi::default();
+        self.typed_context.clear();
+        self.suggestions.clear();
+        self.suggest_focus = None;
     }
 
     pub fn enter_stt_layer(&mut self) {
@@ -160,6 +178,9 @@ impl OskState {
         };
         self.dictation_hypothesis.clear();
         self.dictation_level = 0.0;
+        // Typing pauses while listening; stale completions would mislead.
+        self.suggestions.clear();
+        self.suggest_focus = None;
     }
 
     pub fn exit_stt_layer(&mut self) {
@@ -168,6 +189,93 @@ impl OskState {
         self.dictation = DictationStatus::Idle;
         self.dictation_hypothesis.clear();
         self.dictation_level = 0.0;
+    }
+
+    /// Record OSK-committed text for prefix extraction.
+    pub fn push_typed(&mut self, text: &str) {
+        self.typed_context.push_str(text);
+        let excess = self
+            .typed_context
+            .chars()
+            .count()
+            .saturating_sub(MAX_CONTEXT_CHARS);
+        if excess > 0 {
+            let cut = self
+                .typed_context
+                .char_indices()
+                .nth(excess)
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            self.typed_context.drain(..cut);
+        }
+    }
+
+    /// Remove the last committed char (Backspace mirroring).
+    pub fn pop_typed(&mut self) {
+        self.typed_context.pop();
+    }
+
+    /// Current word prefix: text after the last space/newline.
+    pub fn current_prefix(&self) -> &str {
+        let s = self.typed_context.as_str();
+        let idx = s.rfind([' ', '\n']).map(|i| i + 1).unwrap_or(0);
+        &s[idx..]
+    }
+
+    /// Recompute completions for the trailing prefix. Drops a stale strip
+    /// focus that no longer points at a row.
+    pub fn refresh_suggestions(&mut self, predictor: &crate::predict::Predictor) {
+        let prefix = self.current_prefix();
+        self.suggestions = if prefix.is_empty() {
+            Vec::new()
+        } else {
+            predictor.suggest(prefix, SUGGESTION_LIMIT)
+        };
+        if let Some(i) = self.suggest_focus
+            && i >= self.suggestions.len()
+        {
+            self.suggest_focus = None;
+        }
+    }
+
+    /// Enter the strip from the grid, mapping the grid column onto a cell.
+    pub fn suggest_enter(&mut self, col: usize, row_len: usize) {
+        if self.suggestions.is_empty() {
+            return;
+        }
+        let row_len = row_len.max(1);
+        let idx = (col * self.suggestions.len() / row_len).min(self.suggestions.len() - 1);
+        self.suggest_focus = Some(idx);
+    }
+
+    /// Move within the strip. Returns true when the move was accepted
+    /// (owns one Nav cue); clamped/no-op moves return false (stay silent).
+    /// Down exits back to the grid; Up is inert at the top.
+    pub fn suggest_move(&mut self, direction: Dir) -> bool {
+        let Some(idx) = self.suggest_focus else {
+            return false;
+        };
+        match direction {
+            Dir::Left => {
+                if idx == 0 {
+                    return false;
+                }
+                self.suggest_focus = Some(idx - 1);
+                true
+            }
+            Dir::Right => {
+                if idx + 1 >= self.suggestions.len() {
+                    return false;
+                }
+                self.suggest_focus = Some(idx + 1);
+                true
+            }
+            Dir::Down => {
+                self.suggest_focus = None;
+                true
+            }
+            Dir::Up => false,
+        }
     }
 
     pub fn layer(&self) -> Layer {
@@ -224,23 +332,28 @@ pub fn view(state: &OskState) -> Element<'static, OskMessage> {
     let body: Element<'static, OskMessage> = if state.view_mode == OskViewMode::SttCandidates {
         stt_candidate_body(state)
     } else {
-        column![
-            qwerty_body(state),
-            dictation_status_text(
+        let mut body_col = column![].spacing(8).width(Fill);
+        if !state.suggestions.is_empty() {
+            body_col = body_col.push(suggestion_row(state));
+        }
+        body_col = body_col
+            .push(qwerty_body(state))
+            .push(dictation_status_text(
                 &state.dictation,
                 &state.dictation_hypothesis,
                 state.dictation_level,
-            )
-        ]
-        .spacing(8)
-        .width(Fill)
-        .into()
+            ));
+        body_col.into()
     };
 
     let hint = if state.view_mode == OskViewMode::SttCandidates {
         stt_hint(&state.stt)
-    } else {
+    } else if state.suggest_focus.is_some() {
+        "D-pad Select · Cross Insert · Down Back to keys"
+    } else if state.suggestions.is_empty() {
         "D-pad Move · Cross Select · Triangle Bksp · Square Symbols · Options Enter · Circle Close"
+    } else {
+        "Up Suggest · D-pad Move · Cross Select · Triangle Bksp · Square Symbols · Options Enter · Circle Close"
     };
 
     let card = container(
@@ -287,6 +400,32 @@ fn qwerty_body(state: &OskState) -> Element<'static, OskMessage> {
         rows = rows.push(line);
     }
     container(rows).width(Fill).max_width(900.0).into()
+}
+
+fn suggestion_row(state: &OskState) -> Element<'static, OskMessage> {
+    let mut line = row![].spacing(8).width(Fill).align_y(Alignment::Center);
+    for (idx, word) in state.suggestions.iter().enumerate() {
+        let focused = state.suggest_focus == Some(idx);
+        line = line.push(suggestion_cell(word, focused));
+    }
+    line.into()
+}
+
+fn suggestion_cell(word: &str, focused: bool) -> Element<'static, OskMessage> {
+    let label = if word.chars().count() > 14 {
+        format!("{}…", word.chars().take(13).collect::<String>())
+    } else {
+        word.to_string()
+    };
+    container(
+        text(label)
+            .size(15.0)
+            .color(if focused { theme::BASE_BG } else { theme::INK }),
+    )
+    .padding([10, 12])
+    .width(Fill)
+    .style(move |_| candidate_row_style(focused))
+    .into()
 }
 
 fn dictation_status_text(
@@ -599,5 +738,89 @@ mod tests {
         assert_eq!(state.view_mode, OskViewMode::Keyboard);
         assert!(state.stt.candidates.is_empty());
         assert_eq!(state.dictation, DictationStatus::Idle);
+    }
+
+    fn test_predictor() -> crate::predict::Predictor {
+        crate::predict::Predictor::with_words(
+            ["the", "then", "there", "and", "hello"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn typed_context_tracks_prefix() {
+        let mut state = OskState::new();
+        state.open("Browser page");
+        assert_eq!(state.current_prefix(), "");
+        state.push_typed("hel");
+        assert_eq!(state.current_prefix(), "hel");
+        state.push_typed("lo world");
+        assert_eq!(state.current_prefix(), "world");
+        state.pop_typed();
+        assert_eq!(state.current_prefix(), "worl");
+        state.close();
+        assert_eq!(state.current_prefix(), "");
+    }
+
+    #[test]
+    fn refresh_fills_and_clears_suggestions() {
+        let predictor = test_predictor();
+        let mut state = OskState::new();
+        state.open("Browser page");
+        state.push_typed("the");
+        state.refresh_suggestions(&predictor);
+        assert_eq!(state.suggestions, vec!["then", "there"]);
+        state.push_typed(" ");
+        state.refresh_suggestions(&predictor);
+        assert!(state.suggestions.is_empty());
+        assert_eq!(state.suggest_focus, None);
+    }
+
+    #[test]
+    fn strip_navigation_clamps_silently() {
+        let predictor = test_predictor();
+        let mut state = OskState::new();
+        state.open("Browser page");
+        state.push_typed("the");
+        state.refresh_suggestions(&predictor);
+        // No focus yet: moves are rejected.
+        assert!(!state.suggest_move(Dir::Right));
+        state.suggest_enter(0, 10);
+        assert_eq!(state.suggest_focus, Some(0));
+        assert!(state.suggest_move(Dir::Right));
+        assert_eq!(state.suggest_focus, Some(1));
+        assert!(!state.suggest_move(Dir::Right));
+        assert_eq!(state.suggest_focus, Some(1));
+        assert!(!state.suggest_move(Dir::Up));
+        assert!(state.suggest_move(Dir::Down));
+        assert_eq!(state.suggest_focus, None);
+    }
+
+    #[test]
+    fn refresh_drops_stale_strip_focus() {
+        let predictor = test_predictor();
+        let mut state = OskState::new();
+        state.open("Browser page");
+        state.push_typed("the");
+        state.refresh_suggestions(&predictor);
+        state.suggest_enter(9, 10);
+        assert_eq!(state.suggest_focus, Some(1));
+        state.push_typed("z");
+        state.refresh_suggestions(&predictor);
+        assert!(state.suggestions.is_empty());
+        assert_eq!(state.suggest_focus, None);
+    }
+
+    #[test]
+    fn view_composes_with_suggestions() {
+        let predictor = test_predictor();
+        let mut state = OskState::new();
+        state.open("Browser page");
+        state.push_typed("the");
+        state.refresh_suggestions(&predictor);
+        state.suggest_enter(0, 10);
+        let _ = view(&state);
     }
 }
