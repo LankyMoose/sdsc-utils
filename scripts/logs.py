@@ -199,6 +199,37 @@ def session_dirs(trace_root: Path) -> list[Path]:
     )
 
 
+def _qa_session_roots(raw: str) -> list[Path]:
+    temp = Path(tempfile.gettempdir())
+    cwd = Path.cwd()
+    roots = [
+        cwd / "target" / "install-qa" / "appdata" / "sessions" / raw,
+        temp / "sdsc-qa-appdata" / "sessions" / raw,
+        temp / "sdsc-qa-appdata" / raw,
+    ]
+    # also handle if logs.py is run from elsewhere but repo is the script's parent
+    repo = Path(__file__).resolve().parent.parent
+    roots.append(repo / "target" / "install-qa" / "appdata" / "sessions" / raw)
+    return roots
+
+
+def _qa_session_trace_root(value: str) -> Path | None:
+    # QA webserver launches use per-session appdata under:
+    #   <repo>/target/install-qa/appdata/sessions/<session-id>/sdsc-utils/
+    raw = value.strip()
+    if not raw:
+        return None
+    for base in _qa_session_roots(raw):
+        data = base / PKG_NAME
+        trace = data / TRACE_DIR
+        if trace.is_dir():
+            return trace
+        # allow pointing at the appdata root itself
+        if (base / TRACE_DIR).is_dir():
+            return base / TRACE_DIR
+    return None
+
+
 def select_session(trace_root: Path, value: str | None) -> Path | None:
     if value is None or value.strip().lower() in {"", "latest", "last"}:
         dirs = session_dirs(trace_root)
@@ -217,6 +248,12 @@ def select_session(trace_root: Path, value: str | None) -> Path | None:
         return candidate
 
     wanted = value.strip()
+    # QA session id (from install_qa_web.py): resolve to its trace root.
+    qa_trace = _qa_session_trace_root(wanted)
+    if qa_trace is not None:
+        dirs = session_dirs(qa_trace)
+        return dirs[-1] if dirs else None
+
     if wanted.startswith(SESSION_PREFIX):
         wanted = wanted[len(SESSION_PREFIX) :]
 
@@ -231,6 +268,29 @@ def session_data_dir(session: Path) -> Path:
     if session.parent.name == TRACE_DIR:
         return session.parent.parent
     return session.parent
+
+
+def qa_session_data_dir(value: str | None) -> Path | None:
+    if not value:
+        return None
+    raw = value.strip()
+    for base in _qa_session_roots(raw):
+        data = base / PKG_NAME
+        if data.is_dir():
+            return data
+        if base.is_dir():
+            return base
+    return None
+
+
+def resolve_session(paths: Paths, value: str | None) -> tuple[Path | None, Path]:
+    session = select_session(paths.trace_root, value)
+    if session is not None:
+        return session, session_data_dir(session)
+    qa = qa_session_data_dir(value)
+    if qa is not None:
+        return None, qa
+    return None, paths.data_dir
 
 
 def read_manifest(session: Path | None) -> dict:
@@ -484,7 +544,20 @@ def discover_sessions(paths: Paths, include_temp: bool) -> list[tuple[Path, Path
 
 def print_paths(args: argparse.Namespace) -> int:
     paths = resolve_paths(data_dir=args.data_dir)
-    latest = select_session(paths.trace_root, "latest")
+    session_arg = getattr(args, "session", None)
+    if session_arg:
+        latest = select_session(paths.trace_root, session_arg)
+        # If it's a QA session id, select_session may have resolved via qa root.
+        # Also handle direct QA data dir selection.
+        if latest is None:
+            qa_trace = _qa_session_trace_root(session_arg)
+            if qa_trace is not None:
+                latest = select_session(qa_trace, "latest")
+        if latest is not None:
+            data_dir = session_data_dir(latest)
+            paths = resolve_paths(data_dir=data_dir)
+    else:
+        latest = select_session(paths.trace_root, "latest")
     info = manifest_summary(latest)
     sessions = len(session_dirs(paths.trace_root))
     payload = {
@@ -495,6 +568,7 @@ def print_paths(args: argparse.Namespace) -> int:
         "hid_trace_info": file_info(paths.hid_trace),
         "latest_session_info": info,
         "replay_exists": paths.replay_root.is_dir(),
+        "qa_sessions_root": str(Path(tempfile.gettempdir()) / "sdsc-qa-appdata" / "sessions"),
     }
 
     if args.json:
@@ -528,6 +602,8 @@ def print_paths(args: argparse.Namespace) -> int:
         )
     print(f"shots_dir={paths.shots_dir}")
     print(f"replay_root={paths.replay_root} exists={int(paths.replay_root.is_dir())}")
+    qa_root = Path(tempfile.gettempdir()) / "sdsc-qa-appdata" / "sessions"
+    print(f"qa_sessions_root={qa_root} exists={int(qa_root.is_dir())}")
     return 0
 
 
@@ -579,13 +655,21 @@ def print_list(args: argparse.Namespace) -> int:
 
 def print_summary(args: argparse.Namespace) -> int:
     paths = resolve_paths(data_dir=args.data_dir)
-    session = select_session(paths.trace_root, args.session)
+    session, data_dir = resolve_session(paths, args.session)
     if session is None:
+        qa = qa_session_data_dir(args.session)
+        if qa is not None:
+            app_log = qa / "app.log"
+            print(f"qa_session={args.session} data={qa}")
+            print(f"app_log={app_log} exists={int(app_log.is_file())} bytes={human_bytes(file_info(app_log).get('bytes'))}")
+            hid = qa / "hid-trace.log"
+            if hid.is_file():
+                print(f"hid_trace={hid} bytes={human_bytes(file_info(hid).get('bytes'))}")
+            print("trace_session=none")
+            return 0 if app_log.is_file() else 1
         print(f"No trace sessions under {paths.trace_root}.")
         print(f"app_log={paths.app_log} exists={int(paths.app_log.is_file())}")
         return 1
-
-    data_dir = session_data_dir(session)
     info = manifest_summary(session)
     records = records_for_session(session)
     actions, outcomes, failures = outcome_counts(records)
@@ -765,6 +849,10 @@ def print_tail(args: argparse.Namespace) -> int:
             session = select_session(paths.trace_root, args.session)
             if session is not None:
                 path = session_data_dir(session) / "app.log"
+            else:
+                qa = qa_session_data_dir(args.session)
+                if qa is not None:
+                    path = qa / "app.log"
         lines = tail_lines(path, args.lines, args.include_rotated)
         if not lines:
             print(f"No lines in {path}.")
@@ -783,6 +871,10 @@ def print_tail(args: argparse.Namespace) -> int:
             session = select_session(paths.trace_root, args.session)
             if session is not None:
                 path = session_data_dir(session) / "hid-trace.log"
+            else:
+                qa = qa_session_data_dir(args.session)
+                if qa is not None:
+                    path = qa / "hid-trace.log"
         lines = tail_lines(path, args.lines, args.include_rotated)
         if not lines:
             print(f"No lines in {path}.")
@@ -851,7 +943,11 @@ def print_find(args: argparse.Namespace) -> int:
 
     paths = resolve_paths(data_dir=args.data_dir)
     session = select_session(paths.trace_root, args.session)
-    data_dir = session_data_dir(session) if session is not None else paths.data_dir
+    if session is not None:
+        data_dir = session_data_dir(session)
+    else:
+        qa = qa_session_data_dir(args.session)
+        data_dir = qa if qa is not None else paths.data_dir
     app_log = data_dir / "app.log"
     hid_log = data_dir / "hid-trace.log"
 
@@ -1046,6 +1142,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     paths = sub.add_parser("paths", help="print resolved log/trace/shot paths")
     paths.add_argument("--data-dir", type=Path)
+    paths.add_argument("--session", help="trace session id/path, or QA launch session id from install_qa_web.py")
     paths.add_argument("--json", action="store_true")
     paths.set_defaults(func=print_paths)
 
@@ -1061,13 +1158,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     summary = sub.add_parser("summary", help="show a compact session digest")
     summary.add_argument("--data-dir", type=Path)
-    summary.add_argument("--session")
+    summary.add_argument("--session", help="trace session id/path, or QA launch session id from install_qa_web.py")
     summary.add_argument("--json", action="store_true")
     summary.set_defaults(func=print_summary)
 
     timeline = sub.add_parser("timeline", help="show the semantic action timeline")
     timeline.add_argument("--data-dir", type=Path)
-    timeline.add_argument("--session")
+    timeline.add_argument("--session", help="trace session id/path, or QA launch session id from install_qa_web.py")
     timeline.add_argument("--app")
     timeline.add_argument("--failures", action="store_true")
     timeline.add_argument("--json", action="store_true")
@@ -1076,14 +1173,14 @@ def build_parser() -> argparse.ArgumentParser:
     flow = sub.add_parser("flow", help="show all lane records for a flow")
     flow.add_argument("flow", type=int)
     flow.add_argument("--data-dir", type=Path)
-    flow.add_argument("--session")
+    flow.add_argument("--session", help="trace session id/path, or QA launch session id from install_qa_web.py")
     flow.add_argument("--json", action="store_true")
     flow.set_defaults(func=print_flow)
 
     tail = sub.add_parser("tail", help="tail app.log, hid-trace.log, or a trace lane")
     tail.add_argument("target", choices=["app", "hid", "trace"])
     tail.add_argument("--data-dir", type=Path)
-    tail.add_argument("--session")
+    tail.add_argument("--session", help="trace session id/path, or QA launch session id from install_qa_web.py")
     tail.add_argument("--lane", help="trace lane file name, e.g. browser or browser.jsonl")
     tail.add_argument("--lines", type=int, default=40)
     tail.add_argument("--include-rotated", action="store_true")
@@ -1093,7 +1190,7 @@ def build_parser() -> argparse.ArgumentParser:
     find = sub.add_parser("find", help="search app.log, hid-trace.log, and trace lanes")
     find.add_argument("pattern", nargs="?", default="")
     find.add_argument("--data-dir", type=Path)
-    find.add_argument("--session")
+    find.add_argument("--session", help="trace session id/path, or QA launch session id from install_qa_web.py")
     find.add_argument("--source", choices=["all", "app", "hid", "trace"], default="all")
     find.add_argument("--lane", help="trace lane file/lane name filter (glob)")
     find.add_argument("--event", help="trace event/action filter (glob)")

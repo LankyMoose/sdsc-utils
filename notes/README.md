@@ -50,7 +50,10 @@ the file/token index, then the owning contract.
 | [browser-youtube-snap-clip.md](work/browser-youtube-snap-clip.md) | Open, fix decided: YouTube root-scroller clip drops all snap targets; CDP probe plan. |
 | [browser-security-phase3.md](work/browser-security-phase3.md) | Deferred: cosmetic filtering, list updates, decision UI, safe browsing. |
 | [hot-enumeration-freeze.md](work/hot-enumeration-freeze.md) | Mitigated/latent: second-pad discovery while input is hot. |
-| [osk-winrt-speech-to-text.md](work/osk-winrt-speech-to-text.md) | Proposed: Windows WinRT headless dictation integrated into the system OSK. |
+| [speech-dlc.md](work/speech-dlc.md) | Largely landed on `browser/osk-stt` (service, dynamic loader, DLC install, Settings wiring); engine-choice parts superseded by onnx-pivot. |
+| [osk-stt-candidates.md](work/osk-stt-candidates.md) | Implemented (needs real-mic QA): one-shot STT candidate layer, no auto-commit. |
+| [speech-mic-normalization.md](work/speech-mic-normalization.md) | Implemented (needs real-mic QA): dominant-channel selection + gain/AGC before Vosk. |
+| [onnx-pivot.md](work/onnx-pivot.md) | Proposed: sherpa-onnx STT alternative + ONNX predictive text, shared ORT loader/DLC. |
 | [ui-refresh.md](work/ui-refresh.md) | In progress: remaining popup/Settings/toast restyle phases. |
 
 ## Conventions

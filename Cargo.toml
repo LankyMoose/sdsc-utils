@@ -43,6 +43,7 @@ windows = { version = "0.61", features = [
     "Foundation",
     "Foundation_Collections",
     "Gaming_Input",
+    "Globalization",
     "Management_Deployment",
     "Storage_Search",
     "Win32_Devices_DeviceAndDriverInstallation",
@@ -52,6 +53,7 @@ windows = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
@@ -73,6 +75,7 @@ adblock = { version = "0.13.6", optional = true, default-features = false, featu
 ] }
 psl = { version = "2.1.265", optional = true }
 bytemuck = { version = "1", features = ["derive"] }
+cpal = "0.15"
 cosmic-text = "0.19"
 crc32fast = "1.5.0"
 hidapi = "2.6.6"

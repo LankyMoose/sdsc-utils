@@ -25,6 +25,19 @@ python scripts/logs.py find "cursor dock"
 platform-specific shell. Use it from cmd, PowerShell, Git Bash, or POSIX. It
 works before the app has run and when tracing is off.
 
+For QA webserver launches (`scripts/install_qa_web.py`), each Build & Launch
+creates a per-session data dir and prints/displays a **session ID**. Use that ID
+directly:
+
+```bash
+python scripts/logs.py summary --session <qa-session-id>
+python scripts/logs.py tail app --session <qa-session-id> --lines 120
+python scripts/logs.py find "speech:" --session <qa-session-id>
+```
+
+The session ID is shown on the QA web page and in the console log line
+(`launch: ... session=<id> data=...`).
+
 ## Paths
 
 | Platform | Data / trace / shots | `app.log`, `hid-trace.log` |
@@ -40,7 +53,10 @@ directories. `--trace-path` prints the trace session directory, not the log
 directory; on Windows `app.log` is two levels above it.
 
 Replay sandboxes live under `<temp>/sdsc-replay/<session>-<flow>-<epoch>/`.
-QA scripts also use `<temp>/sdsc-*-qa/<stamp>/` and
+QA webserver launches use per-session appdata under
+`<temp>/sdsc-qa-appdata/sessions/<qa-session-id>/sdsc-utils/` (shown on the QA
+page as the session ID; pass it via `--session <qa-session-id>`).
+Other QA scripts may use `<temp>/sdsc-*-qa/<stamp>/` and
 `<temp>/sdsc-idle-redraw/<scenario>-<stamp>/`.
 `python scripts/logs.py list --include-temp` shows the newest session from
 recent sandboxes; pass a printed path to inspect an older one.

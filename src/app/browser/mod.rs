@@ -150,7 +150,11 @@ impl crate::app::osk::OskSession for BrowserPageOskSession {
     }
 
     fn insert_text(&mut self, app: &mut super::App, text: &str) -> iced::Task<super::Message> {
-        app.browser_text_insert(text);
+        if text.chars().nth(1).is_some() {
+            app.browser_text_insert_bulk(text);
+        } else {
+            app.browser_text_insert(text);
+        }
         iced::Task::none()
     }
 

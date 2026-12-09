@@ -10,6 +10,7 @@ pub enum OskKey {
     Backspace,
     Enter,
     Layer,
+    Mic,
     Close,
 }
 
@@ -48,6 +49,7 @@ const ALPHA: &[&[OskKey]] = &[
     ],
     &[
         OskKey::Layer,
+        OskKey::Mic,
         OskKey::Space,
         OskKey::Backspace,
         OskKey::Enter,
@@ -93,6 +95,7 @@ const SYMBOL: &[&[OskKey]] = &[
     ],
     &[
         OskKey::Layer,
+        OskKey::Mic,
         OskKey::Space,
         OskKey::Backspace,
         OskKey::Enter,
@@ -187,6 +190,7 @@ impl OskKey {
                 Layer::Alpha => "123".to_string(),
                 Layer::Symbol => "abc".to_string(),
             },
+            OskKey::Mic => "Mic".to_string(),
             OskKey::Close => "Close".to_string(),
         }
     }
@@ -209,7 +213,7 @@ mod tests {
         qwerty.move_focus(Dir::Down);
         assert_eq!(qwerty.focus_key(), OskKey::Close);
         qwerty.move_focus(Dir::Up);
-        assert_eq!(qwerty.focus_key(), OskKey::Char('b'));
+        assert_eq!(qwerty.focus_key(), OskKey::Char('n'));
         qwerty.toggle_layer();
         assert_eq!(qwerty.layer, Layer::Symbol);
         assert!(qwerty.focus < qwerty.key_count());

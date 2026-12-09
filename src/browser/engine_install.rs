@@ -3,13 +3,13 @@
 //! Unpackaged/dev builds use this module: download a zipped CEF runtime from
 //! the configured DLC feed (`SDSC_CEF_DLC_MANIFEST_URL`, or the older
 //! `SDSC_CEF_DLC_URL` + `SDSC_CEF_DLC_SHA256` pair), verify it, and install it
-//! into a versioned directory under `%APPDATA%/sdsc-utils`.
+//! into a versioned directory under `%APPDATA%/sdsc-utils/lib/cef/runtimes`.
 //!
 //! A running CEF maps `libcef.dll` and cannot have its directory replaced.
-//! Every install therefore lands in a fresh `cef-engine-<stamp>` folder and
-//! publishes it through `cef-engine.current`. The previous directory is
-//! scheduled for deletion after the next boot; reinstall/update works in the
-//! same process even while the old runtime is still loaded.
+//! Every install therefore lands in a fresh runtime folder and publishes it
+//! through `lib/cef/current.txt`. The previous directory is scheduled for
+//! deletion after the next boot; reinstall/update works in the same process
+//! even while the old runtime is still loaded.
 //!
 //! Installs carry an `engine.json` manifest copy (version, changelog, source
 //! versions, size). Home compares that against the latest feed manifest to
@@ -34,12 +34,28 @@ const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 const THROTTLE_SLICE: Duration = Duration::from_millis(25);
 
-const LOCAL_ENGINE_PREFIX: &str = "cef-engine";
-const LOCAL_LEGACY_DIR: &str = "cef-engine";
-const LOCAL_POINTER_FILE: &str = "cef-engine.current";
-const LOCAL_STAGING_DIR: &str = "cef-engine.staging";
-const LOCAL_PENDING_FILE: &str = "cef-engine.uninstall";
 const LOCAL_META_FILE: &str = "engine.json";
+const RUNTIME_DIR_PREFIX: &str = "cef-";
+
+fn cef_lib_dir(data: &Path) -> PathBuf {
+    data.join("lib").join("cef")
+}
+
+fn runtimes_dir(data: &Path) -> PathBuf {
+    cef_lib_dir(data).join("runtimes")
+}
+
+fn staging_dir(data: &Path) -> PathBuf {
+    cef_lib_dir(data).join("staging")
+}
+
+fn pointer_file(data: &Path) -> PathBuf {
+    cef_lib_dir(data).join("current.txt")
+}
+
+fn pending_file(data: &Path) -> PathBuf {
+    cef_lib_dir(data).join("pending-uninstall.txt")
+}
 
 /// Download caps offered in Home Settings. `0` means unlimited.
 pub const DOWNLOAD_LIMIT_OPTIONS_KBPS: [u32; 4] = crate::app::installs::DOWNLOAD_LIMIT_OPTIONS_KBPS;
@@ -163,7 +179,7 @@ pub fn install_with_progress(
     }
 
     let data = crate::persist::paths::data_dir();
-    let staging = data.join(LOCAL_STAGING_DIR);
+    let staging = staging_dir(&data);
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)
         .map_err(|e| InstallError::Failed(format!("create staging dir: {e}")))?;
@@ -211,6 +227,9 @@ fn install_into_staging(
         ));
     };
     let previous = active_local_dir(data);
+    let runtimes = runtimes_dir(data);
+    std::fs::create_dir_all(&runtimes)
+        .map_err(|e| InstallError::Failed(format!("create runtimes dir: {e}")))?;
     let target = unique_local_target(data);
     if runtime == staging {
         std::fs::rename(staging, &target)
@@ -373,10 +392,9 @@ pub fn active_meta() -> Option<(PathBuf, EngineMeta)> {
     Some((path, meta))
 }
 
-/// The active local engine: the pointer target when present, otherwise the
-/// legacy single `cef-engine` directory.
+/// The active local engine: the pointer target when present.
 pub(crate) fn active_local_dir(data: &Path) -> Option<PathBuf> {
-    let pointer = data.join(LOCAL_POINTER_FILE);
+    let pointer = pointer_file(data);
     if pointer.is_file()
         && let Ok(raw) = std::fs::read_to_string(&pointer)
         && !raw.trim().is_empty()
@@ -384,8 +402,7 @@ pub(crate) fn active_local_dir(data: &Path) -> Option<PathBuf> {
         let path = local_engine_path(data, raw.trim())?;
         return crate::browser::cef_backend::validate_engine_dir(&path).then_some(path);
     }
-    let legacy = data.join(LOCAL_LEGACY_DIR);
-    crate::browser::cef_backend::validate_engine_dir(&legacy).then_some(legacy)
+    None
 }
 
 fn local_engine_path(data: &Path, raw: &str) -> Option<PathBuf> {
@@ -395,15 +412,17 @@ fn local_engine_path(data: &Path, raw: &str) -> Option<PathBuf> {
     } else {
         data.join(path)
     };
-    (path.starts_with(data) && path != data).then_some(path)
+    let runtimes = runtimes_dir(data);
+    (path.starts_with(&runtimes) && path != runtimes).then_some(path)
 }
 
 fn unique_local_target(data: &Path) -> PathBuf {
+    let runtimes = runtimes_dir(data);
     let stamp = now_millis();
-    let mut target = data.join(format!("{LOCAL_ENGINE_PREFIX}-{stamp}"));
+    let mut target = runtimes.join(format!("{RUNTIME_DIR_PREFIX}{stamp}"));
     let mut suffix = 1;
     while target.exists() {
-        target = data.join(format!("{LOCAL_ENGINE_PREFIX}-{stamp}-{suffix}"));
+        target = runtimes.join(format!("{RUNTIME_DIR_PREFIX}{stamp}-{suffix}"));
         suffix += 1;
     }
     target
@@ -417,20 +436,18 @@ fn now_millis() -> u64 {
 }
 
 fn write_pointer(data: &Path, target: &Path) -> Result<(), InstallError> {
-    std::fs::write(
-        data.join(LOCAL_POINTER_FILE),
-        target.to_string_lossy().as_bytes(),
-    )
-    .map_err(|e| InstallError::Failed(format!("write engine pointer: {e}")))
+    let pointer = pointer_file(data);
+    if let Some(parent) = pointer.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| InstallError::Failed(format!("create engine pointer dir: {e}")))?;
+    }
+    std::fs::write(&pointer, target.to_string_lossy().as_bytes())
+        .map_err(|e| InstallError::Failed(format!("write engine pointer: {e}")))
 }
 
 fn is_engine_dir(data: &Path, path: &Path) -> bool {
-    path.starts_with(data)
-        && path != data
-        && path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(LOCAL_ENGINE_PREFIX))
+    let runtimes = runtimes_dir(data);
+    path.starts_with(&runtimes) && path != runtimes && path.is_dir()
 }
 
 /// Remove every old local runtime except `keep`. The runtime currently mapped
@@ -438,16 +455,13 @@ fn is_engine_dir(data: &Path, path: &Path) -> bool {
 /// live browser).
 fn schedule_stale_dirs(data: &Path, keep: &Path, previous: Option<&Path>) {
     let loaded = crate::browser::cef_backend::loaded_engine_dir();
-    let Ok(entries) = std::fs::read_dir(data) else {
+    let runtimes = runtimes_dir(data);
+    let Ok(entries) = std::fs::read_dir(&runtimes) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() || path == keep || !is_engine_dir(data, &path) {
-            continue;
-        }
-        let name = entry.file_name();
-        if name.to_string_lossy() == LOCAL_STAGING_DIR {
             continue;
         }
         let is_live = previous.is_some_and(|old| old == path.as_path())
@@ -463,7 +477,10 @@ fn schedule_pending(data: &Path, path: &Path) {
     if !is_engine_dir(data, path) {
         return;
     }
-    let marker = data.join(LOCAL_PENDING_FILE);
+    let marker = pending_file(data);
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     let mut lines: Vec<String> = std::fs::read_to_string(&marker)
         .unwrap_or_default()
         .lines()
@@ -744,7 +761,7 @@ pub fn dir_size(path: &Path) -> u64 {
 /// Directories queued for deletion on the next boot.
 pub fn pending_cleanup_dirs() -> Vec<PathBuf> {
     let data = crate::persist::paths::data_dir();
-    let marker = data.join(LOCAL_PENDING_FILE);
+    let marker = pending_file(&data);
     std::fs::read_to_string(&marker)
         .unwrap_or_default()
         .lines()
@@ -775,7 +792,7 @@ pub fn uninstall_local(path: &Path) -> Result<(), String> {
                 .to_string(),
         );
     }
-    let pointer = data.join(LOCAL_POINTER_FILE);
+    let pointer = pointer_file(&data);
     if let Ok(raw) = std::fs::read_to_string(&pointer)
         && local_engine_path(&data, raw.trim()).as_deref() == Some(path)
     {
@@ -789,7 +806,7 @@ pub fn uninstall_local(path: &Path) -> Result<(), String> {
 /// previous process released its DLLs.
 pub fn cleanup_pending_uninstall() {
     let data = crate::persist::paths::data_dir();
-    let marker = data.join(LOCAL_PENDING_FILE);
+    let marker = pending_file(&data);
     if !marker.is_file() {
         return;
     }
@@ -901,18 +918,18 @@ mod tests {
     }
 
     #[test]
-    fn pointer_selects_versioned_install_and_legacy_falls_back() {
+    fn pointer_selects_versioned_install_under_lib_cef() {
         let root = temp_dir("cef-pointer");
         let data = root.join("data");
         std::fs::create_dir_all(&data).unwrap();
-        let legacy = data.join(LOCAL_LEGACY_DIR);
-        fake_runtime(&legacy);
-        assert_eq!(active_local_dir(&data), Some(legacy));
-        let versioned = data.join("cef-engine-1");
+        assert_eq!(active_local_dir(&data), None);
+
+        let versioned = runtimes_dir(&data).join("cef-1");
         fake_runtime(&versioned);
         write_pointer(&data, &versioned).unwrap();
         assert_eq!(active_local_dir(&data), Some(versioned));
-        std::fs::write(data.join(LOCAL_POINTER_FILE), b"not an engine").unwrap();
+
+        std::fs::write(pointer_file(&data), b"not an engine").unwrap();
         assert_eq!(active_local_dir(&data), None);
         let _ = std::fs::remove_dir_all(root);
     }
