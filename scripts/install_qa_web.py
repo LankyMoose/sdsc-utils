@@ -200,7 +200,7 @@ def seed_session_appdata(base: Path, session: Path) -> None:
                 shutil.copy2(s, dst / name)
             except OSError:
                 pass
-    # Large payloads (Vosk models/runtime, CEF engine) live under lib/ or are
+    # Large payloads (speech models/runtime, CEF engine) live under lib/ or are
     # referenced by pointers. Link them into the session so the app sees the
     # same installed add-ons without copying gigabytes.
     for name in ("lib", "cef-engine"):

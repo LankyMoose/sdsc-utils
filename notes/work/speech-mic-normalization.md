@@ -13,7 +13,7 @@ Real-world dictation quality is poor in some setups. Observed symptom: very low 
 
 ## Current behavior (code evidence)
 
-`src/speech/backend.rs`:
+`src/speech/audio.rs` (shared capture; formerly `backend.rs`):
 
 - **Downmix:** `feed_samples` converts capture to mono. If `channels > 1`, it averages all channels per frame: `(sum / ch as i32) as i16`. For a left-only stereo device (right channel near silence), this halves amplitude (~-6 dB).
 - **No STT gain:** the mono buffer is passed directly to `vosk_recognizer_accept_waveform_s`. No AGC or software gain is applied.
@@ -63,7 +63,7 @@ These traces should make it obvious whether a mic is left-only, quiet, clipped, 
 
 ## Affected areas
 
-- `src/speech/backend.rs` — capture/downmix/gain path, meter calculation.
+- `src/speech/audio.rs` — capture/downmix/gain path, meter calculation.
 - `src/speech/mod.rs` — no API change required unless exposing diagnostics/config.
 - `src/app/osk.rs` / `src/ui/osk/mod.rs` — only if meter semantics change or diagnostics are surfaced.
 - `notes/reference/logs.md` / tracing docs — add new trace tokens if landed.
@@ -85,7 +85,7 @@ These traces should make it obvious whether a mic is left-only, quiet, clipped, 
 
 ## Implementation notes (2026-12-05)
 
-- `src/speech/backend.rs` now normalizes audio before Vosk: dominant-channel selection (auto default), smoothed gain/AGC with limiter, and post-gain meter.
+- `src/speech/audio.rs` normalizes audio before the recognizer: dominant-channel selection (auto default), smoothed gain/AGC with limiter, and post-gain meter.
 - Debug env overrides: `SDSC_STT_CHANNEL_MODE=auto|average|left|right|<index>` and `SDSC_STT_MAX_GAIN=<float>`.
 - Debug logs (`stt.audio:*`) report start config, channel switches, and periodic pre/post-gain RMS.
 

@@ -19,6 +19,12 @@ use super::{App, Message};
 /// it. Implementations live with the consumer, not in the OSK.
 pub(crate) trait OskSession {
     fn label(&self) -> &'static str;
+    /// Input-method context: field kind plus STT hotwords. Defaults to a
+    /// plain text field with no hotwords; sessions with richer context
+    /// (URL bar history, game titles) override this.
+    fn context(&self) -> OskContext {
+        OskContext::plain()
+    }
     fn insert_text(&mut self, app: &mut App, text: &str) -> Task<Message>;
     fn backspace(&mut self, app: &mut App) -> Task<Message>;
     fn enter(&mut self, app: &mut App) -> Task<Message>;
@@ -31,6 +37,40 @@ pub(crate) trait OskSession {
     /// Escape-key close reason. URL editing uses cancel semantics.
     fn keyboard_close_reason(&self, _app: &App, _escape: bool) -> &'static str {
         "keyboard"
+    }
+}
+
+/// Input-method context supplied when the OSK opens. Carries the field kind
+/// for future per-kind behavior plus STT hotwords (contextual bias phrases
+/// like history domains or game titles). Hotwords are advisory only: the
+/// backend degrades to plain recognition when the list is empty.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct OskContext {
+    pub kind: OskFieldKind,
+    pub hotwords: Vec<String>,
+}
+
+impl OskContext {
+    pub fn plain() -> Self {
+        Self::default()
+    }
+}
+
+/// What kind of text the host field expects. Drives future per-kind OSK
+/// behavior; today it is recorded on open and traced for diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum OskFieldKind {
+    #[default]
+    Text,
+    Url,
+}
+
+impl OskFieldKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Url => "url",
+        }
     }
 }
 
@@ -49,6 +89,10 @@ pub struct SystemOsk {
     pub nav_epoch: u64,
     /// Active dictation worker handle. Dropping/stopping it ends recognition.
     pub speech: Option<crate::speech::SpeechHandle>,
+    /// Offline completion lexicon for the suggestion strip. No mic, no model.
+    pub predictor: crate::predict::Predictor,
+    /// Input-method context of the open session (field kind + STT hotwords).
+    pub context: OskContext,
 }
 
 impl SystemOsk {
@@ -62,6 +106,8 @@ impl SystemOsk {
             slot,
             nav_epoch: 0,
             speech: None,
+            predictor: crate::predict::Predictor::new(),
+            context: OskContext::plain(),
         }
     }
 }
@@ -71,6 +117,13 @@ impl App {
     /// close policy; OSK only renders and emits semantic output.
     pub(crate) fn request_osk_open(&mut self, session: Box<dyn OskSession>) -> Task<Message> {
         let label = session.label();
+        // Library words change with scans, edits, and launches; refresh the
+        // predictor overlay on every open so completions track the catalog.
+        self.refresh_predict_overlay();
+        self.osk.context = session.context();
+        // Warm the recognizer pool while the user types; the first
+        // dictation then starts without the full model-load cost.
+        crate::speech::prewarm_current_model();
         if self.osk.state.open {
             if self.osk.state.host_label != label {
                 let _ = self.stop_osk_dictation("target_change");
@@ -86,6 +139,8 @@ impl App {
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.open")
             .field("target", label)
             .field("mode", "qwerty")
+            .field("kind", self.osk.context.kind.as_str())
+            .field("hotwords", self.osk.context.hotwords.len() as i64)
             .emit();
         if self.osk.window.is_some() {
             return self.show_osk_window();
@@ -152,6 +207,7 @@ impl App {
         let target = self.osk.state.host_label;
         let _ = self.stop_osk_dictation("osk_close");
         self.osk.state.close();
+        self.osk.context = OskContext::plain();
         self.osk.nav_epoch = self.osk.nav_epoch.wrapping_add(1);
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.close")
             .field("reason", reason)
@@ -181,6 +237,7 @@ impl App {
             self.osk.pending_show = false;
             self.osk.session = None;
             self.osk.state.close();
+            self.osk.context = OskContext::plain();
             self.osk.nav_epoch = self.osk.nav_epoch.wrapping_add(1);
         }
         Task::none()
@@ -268,10 +325,25 @@ impl App {
         self.set_haptic_pad_from_id(Some(&pad));
         if self.osk.state.view_mode == crate::ui::osk::OskViewMode::SttCandidates {
             self.move_stt_selection(direction);
+            self.play_ui_cue(UiSoundKind::Nav);
+        } else if self.osk.state.suggest_focus.is_some() {
+            if self.osk.state.suggest_move(direction) {
+                self.play_ui_cue(UiSoundKind::Nav);
+            }
+        } else if direction == Dir::Up && !self.osk.state.suggestions.is_empty() {
+            let (row, col) = self.osk.state.qwerty.focus_pos();
+            if row == 0 {
+                let row_len = self.osk.state.qwerty.rows()[0].len();
+                self.osk.state.suggest_enter(col, row_len);
+                self.play_ui_cue(UiSoundKind::Nav);
+            } else {
+                self.osk.state.move_focus(direction);
+                self.play_ui_cue(UiSoundKind::Nav);
+            }
         } else {
             self.osk.state.move_focus(direction);
+            self.play_ui_cue(UiSoundKind::Nav);
         }
-        self.play_ui_cue(UiSoundKind::Nav);
         self.haptic_pad_serial = previous_haptic;
         Task::none()
     }
@@ -303,14 +375,17 @@ impl App {
         let mut close = false;
         let mut task = Task::none();
         match action.button {
-            PadButton::Cross => match self.osk.state.key() {
-                OskKey::Char(ch) => outputs.push(Output::Text(ch)),
-                OskKey::Space => outputs.push(Output::Space),
-                OskKey::Backspace => outputs.push(Output::Backspace),
-                OskKey::Enter => outputs.push(Output::Enter),
-                OskKey::Layer => self.osk.state.toggle_layer(),
-                OskKey::Mic => task = task.chain(self.toggle_osk_dictation()),
-                OskKey::Close => close = true,
+            PadButton::Cross => match self.commit_suggestion_if_focused() {
+                Some(commit) => task = task.chain(commit),
+                None => match self.osk.state.key() {
+                    OskKey::Char(ch) => outputs.push(Output::Text(ch)),
+                    OskKey::Space => outputs.push(Output::Space),
+                    OskKey::Backspace => outputs.push(Output::Backspace),
+                    OskKey::Enter => outputs.push(Output::Enter),
+                    OskKey::Layer => self.osk.state.toggle_layer(),
+                    OskKey::Mic => task = task.chain(self.toggle_osk_dictation()),
+                    OskKey::Close => close = true,
+                },
             },
             PadButton::Triangle => outputs.push(Output::Backspace),
             PadButton::Square => self.osk.state.toggle_layer(),
@@ -326,6 +401,26 @@ impl App {
         }
         self.haptic_pad_serial = previous_haptic;
         task
+    }
+
+    /// Commit the focused suggestion's remainder, if the strip owns focus.
+    /// Returns None when the grid owns focus (normal key path applies).
+    fn commit_suggestion_if_focused(&mut self) -> Option<Task<Message>> {
+        let idx = self.osk.state.suggest_focus?;
+        let word = self.osk.state.suggestions.get(idx).cloned()?;
+        let prefix = self.osk.state.current_prefix().to_lowercase();
+        let suffix = word
+            .strip_prefix(prefix.as_str())
+            .unwrap_or(word.as_str())
+            .to_string();
+        if suffix.is_empty() {
+            return None;
+        }
+        crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.predict.commit")
+            .field("index", idx as i64)
+            .field("len", suffix.chars().count() as i64)
+            .emit();
+        Some(self.apply_osk_text(&suffix))
     }
 
     fn apply_osk_output(&mut self, output: Output) -> Task<Message> {
@@ -347,6 +442,8 @@ impl App {
         };
         let task = session.insert_text(self, text);
         self.osk.session = Some(session);
+        self.osk.state.push_typed(text);
+        self.refresh_suggestions();
         task
     }
 
@@ -359,7 +456,24 @@ impl App {
         };
         let task = session.backspace(self);
         self.osk.session = Some(session);
+        self.osk.state.pop_typed();
+        self.refresh_suggestions();
         task
+    }
+
+    /// Recompute strip completions from the tracked context. Emits a trace
+    /// event only when suggestions exist, to keep the lane quiet.
+    fn refresh_suggestions(&mut self) {
+        self.osk.state.refresh_suggestions(&self.osk.predictor);
+        let count = self.osk.state.suggestions.len();
+        if count > 0 {
+            crate::platform::trace::event(
+                crate::platform::trace::Lane::Platform,
+                "osk.predict.suggest",
+            )
+            .field("count", count as i64)
+            .emit();
+        }
     }
 
     fn apply_osk_enter(&mut self) -> Task<Message> {
@@ -603,13 +717,15 @@ impl App {
         .field("target", self.osk.state.host_label)
         .emit();
 
-        let (handle, stream) = crate::speech::start();
+        let hotwords = self.osk.context.hotwords.clone();
+        let (handle, stream) = crate::speech::start(&hotwords);
         self.osk.speech = Some(handle);
         crate::platform::trace::event(
             crate::platform::trace::Lane::Platform,
             "osk.dictation.start",
         )
         .field("target", self.osk.state.host_label)
+        .field("hotwords", hotwords.len() as i64)
         .emit();
         Task::run(stream, Message::OskSpeech)
     }

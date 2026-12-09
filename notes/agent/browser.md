@@ -1,6 +1,6 @@
 # Browser — current contract
 
-**Status:** current · **Last verified:** 2026-12-04 (OSK session delegation, hosted action seam)
+**Status:** current · **Last verified:** 2026-12-10 (OSK context/hotwords, suggestions landed, sherpa DLC)
 **When to read:** changing the Browser window, CEF engine, tabs/grid,
 bookmarks, URL editing, page cursor/input, security, the system OSK, or Browser
 packaging/DLC.
@@ -200,6 +200,13 @@ layout/gesture/mode code.
 - OSK emits semantic output only and delegates to a consumer-provided
   `OskSession` (`src/app/osk.rs`). OSK/shell have no consumer internals;
   Browser and Launcher own their session impls and close/handoff policy.
+- Sessions carry an `OskContext` (field kind + STT hotwords) supplied at open.
+  The Browser URL host passes spoken-domain hotwords from session history;
+  page text stays plain. Hotwords bias on-device sherpa recognition only —
+  nothing leaves the machine.
+- Word-complete suggestions (`src/predict/`, ESDB lexicon + game-title
+  overlay) render above the grid in Keyboard mode; selection/commit rules
+  live in [navigation.md](navigation.md). No auto-insert, no trailing space.
 - Do not make OSK keys mouse-clickable. Do not add a mode setting or fork the
   menu navigation thresholds.
 
@@ -216,8 +223,9 @@ layout/gesture/mode code.
 - Composition underlines are a single full-text span; candidate-window polish
   is intentionally minimal. Text fields inside iframes are top-document only;
   use the manual OSK toggle there.
-- Deferred: predictive text, clipboard history, alternate layouts, pretty key
-  art, and native OSK/touch-keyboard integration.
+- Deferred: clipboard history, alternate layouts, pretty key art, and native
+  OSK/touch-keyboard integration. (Word-complete OSK suggestions shipped;
+  next-word prediction remains future work.)
 
 ## Security
 
@@ -266,6 +274,11 @@ layout/gesture/mode code.
   `%APPDATA%\sdsc-utils` DLC store. The resolver searches `CEF_PATH`, the
   optional package, the APPDATA store, a legacy `cef\` sidecar, then the debug
   build dir.
+- Speech DLC mirrors the same shape under `%APPDATA%\sdsc-utils\lib\sherpa\`
+  (versioned `runtimes/`, `models/`, `current-*` pointers, Home Settings
+  install/manage): sherpa-onnx runtime tarball (pinned SHA-256) and the
+  Zipformer model file set (per-file HF SHA-256). See
+  [onnx-pivot.md](../work/onnx-pivot.md).
 
 ## Known gaps
 

@@ -4966,6 +4966,7 @@ version = "1.7.3"
 dependencies = [
  "adblock",
  "bytemuck",
+ "bzip2",
  "cef",
  "cosmic-text 0.19.0",
  "cpal",
@@ -4988,6 +4989,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "single-instance",
+ "tar",
  "tray-icon",
  "ureq",
  "url",

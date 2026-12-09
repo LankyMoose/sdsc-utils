@@ -2,94 +2,101 @@
 
 <!-- check-docs: allow-missing -->
 
-**Status:** proposed · **Last verified:** 2026-12-09
-**When to read:** replacing or supplementing the Vosk STT backend with sherpa-onnx, adding ONNX-based predictive text to the OSK, or changing shared ONNX Runtime DLC/loader infrastructure.
+**Status:** in progress · **Last verified:** 2026-12-09
+**When to read:** changing the sherpa STT backend, adding ONNX-based predictive text to the OSK, or changing shared ONNX Runtime DLC/loader infrastructure.
 **Contracts:** [browser.md](../agent/browser.md), [navigation.md](../agent/navigation.md), [testing.md](../agent/testing.md)
-**Related:** [speech-dlc.md](speech-dlc.md) (Vosk baseline this supersedes only on engine choice), [osk-stt-candidates.md](osk-stt-candidates.md) (one-shot candidate UX, engine-agnostic), [speech-mic-normalization.md](speech-mic-normalization.md) (capture path, engine-agnostic)
+**Related:** [speech-dlc.md](speech-dlc.md) (superseded Vosk work order; DLC/engine-choice history only), [osk-stt-candidates.md](osk-stt-candidates.md) (one-shot candidate UX, engine-agnostic), [speech-mic-normalization.md](speech-mic-normalization.md) (capture path, engine-agnostic)
 
 ## Problem
 
-OSK dictation works on Vosk, but the engine choice is narrow and there is no path to predictive text for users who don't want dictation. ONNX Runtime could serve both: sherpa-onnx for STT plus a separate ONNX language model for word/next-word prediction. This note is the spike-then-slice plan. Vosk stays until sherpa beats it on the benchmark below.
+OSK dictation needs an offline engine with a path to predictive text for users who don't want dictation. ONNX Runtime serves both: sherpa-onnx for STT plus a separate ONNX language model for word/next-word prediction. The Vosk backend was removed 2026-12-09 (no benchmark gate — product decision); sherpa-onnx is now the only STT engine.
 
 ## Decisions
 
-- **Vosk is the baseline, not dead code.** Keep it working behind a backend selector until sherpa lands and proves out. Benchmark before switching defaults.
+- **Single backend: sherpa-onnx.** Vosk removed (engine, FFI, resolvers, install UI). No backend selector, no `SDSC_STT_BACKEND`.
 - **One runtime, two services.** Share `onnxruntime.dll` packaging/loading where practical, but STT and predictive text are independent services with independent install state. Predict must work with no mic and no STT runtime installed.
-- **Dynamic loading, same as Vosk.** No build-time link for DLC runtimes (`LoadLibrary`/`GetProcAddress` from the resolved DLC dir, additive `AddDllDirectory`, never process-global `SetDllDirectoryW` replacement). Re-audit `src/browser/cef_backend.rs` coexistence on every loader change.
-- **Backends independently selectable.** `SDSC_STT_BACKEND=vosk|sherpa` in debug; Settings default in release. Predictive backend selectable separately (lexicon first, ONNX LM second).
-- **Shared model management, backend-specific runtimes.** Reuse `src/speech/install.rs` primitives (download, sha256, zip, progress, cancel, rate limit, versioned dirs, current pointers). Manifests gain per-architecture file lists — sherpa models are not single-dir like Vosk (`am/final.mdl` + `conf/model.conf`).
-- **Clean-slate layout, no migration.** Same rule as `speech-dlc.md`: no compat shims for pre-release `lib/vosk` or `cef-engine-*` paths.
+- **Dynamic loading.** No build-time link for DLC runtimes (`LoadLibrary`/`GetProcAddress` from the resolved DLC dir, additive `AddDllDirectory`, never process-global `SetDllDirectoryW` replacement). Re-audit `src/browser/cef_backend.rs` coexistence on every loader change.
+- **Shared model management, backend-specific runtimes.** Reuse `src/speech/install.rs` primitives (download, sha256, zip, progress, cancel, rate limit, versioned dirs, current pointers). Manifests gain per-architecture file lists — sherpa models are file sets (encoder/decoder/joiner + `tokens.txt`), not single dirs.
+- **Clean-slate layout, no migration.** No compat shims for pre-release `lib/vosk` or `cef-engine-*` paths.
 - **No auto-commit, same as STT candidates.** Predictive suggestions follow the candidate UX contract: explicit commit only, Circle dismisses.
+- **Single-candidate sherpa (decided 2026-12-09).** Sherpa exposes 1-best only; finalized output maps to a one-item `ResultCandidates` list. No n-best emulation via re-decode.
+- **OSK context carries hotwords (landed 2026-12-09).** `request_osk_open` takes the session's `OskContext { kind, hotwords }` (URL bar: spoken history domains). Hotwords flow into `speech::start` → per-session `speech-hotwords.txt` (uppercased) → beam search; empty list keeps greedy. Field kind (`text`/`url`) is recorded + traced for future per-kind behavior.</atem: ...
+[truncated 560 chars]
 
 ## Current baseline (code)
 
-| Area | Role, and what survives the pivot |
+| Area | Role |
 |---|---|
-| `src/speech/mod.rs` | `SpeechEvent::{Loading,Started,Hypothesis,ResultCandidates,Level,Error,Stopped}` stays stable; sherpa maps onto it. |
-| `src/speech/backend.rs` | Vosk+cpal worker; `AudioNormState` (dominant-channel + AGC) and `speech-last-capture.wav` debug dump are engine-agnostic — reuse. |
-| `src/speech/vosk_ffi.rs` | Dynamic FFI pattern to copy for the sherpa C API loader. |
-| `src/speech/runtime.rs` / `model.rs` | `lib/vosk/runtimes/<ver>`, `lib/vosk/models/<id>` + `MODEL_CATALOG`; generalize to `lib/stt/<engine>/...`. |
-| `src/speech/install.rs` | DLC install primitives; reuse for ORT + sherpa + LM payloads. |
-| `src/app/osk.rs` / `src/ui/osk/` | One-shot `SttCandidates` layer; suggestion strip for predict goes in `Keyboard` mode, not this layer. |
-| `src/app/speech.rs` / `src/ui/home/` | Runtime/model install/manage rows; gain a backend selector. |
-| `scripts/install_qa_web.py` / `scripts/logs.py` | Per-session appdata + `--session` lookup; extend tokens for `stt.*` / `predict.*` / `ort.load`. |
+| `src/speech/mod.rs` | Stable `SpeechEvent` API (`Loading/Started/Hypothesis/Result/ResultCandidates/Level/Error/Stopped`); mock + replay paths. |
+| `src/speech/audio.rs` | Engine-agnostic capture: `AudioNormState` (dominant-channel + AGC), meter, `speech-last-capture.wav` dump. |
+| `src/speech/sherpa_ffi.rs` | Dynamic sherpa-onnx C API loader (verified against v2.0.3 exports). |
+| `src/speech/backend_sherpa.rs` | Streaming worker: cpal → resample 16 kHz float32 → decode/endpoint loop → hypothesis + single-candidate results. |
+| `src/speech/sherpa_paths.rs` | Env-based runtime/model resolution + validation (APPDATA DLC wiring pending). |
+| `src/speech/install.rs` | Generic DLC primitives only (types + contract shapes); engine wiring re-added by the DLC slice. |
+| `src/app/osk.rs` / `src/ui/osk/` | One-shot `SttCandidates` layer; suggestion strip in `Keyboard` mode. |
+| `src/predict/` | `Predictor::suggest` over the embedded ESDB-derived lexicon (`words.txt`). |
+| `scripts/install_qa_web.py` / `scripts/logs.py` | Per-session appdata + `--session` lookup; `stt.*` / `predict.*` / `ort.load` tokens. |
 
 ## Proposed layout
 
 ```text
-src/inference/
-  ort_loader.rs     # shared onnxruntime.dll loader + DLL-directory config
 src/speech/
   mod.rs            # stable SpeechEvent API (unchanged)
-  backend_vosk.rs   # current backend.rs, renamed
-  backend_sherpa.rs # new: sherpa C-API worker thread (same thread model as start_vosk)
-  runtime.rs        # lib/stt/<engine>/runtimes/<ver>
-  model.rs          # lib/stt/<engine>/models/<id>, per-arch manifests
+  audio.rs          # shared capture: norm/AGC/meter/capture-wav
+  sherpa_ffi.rs     # dynamic sherpa-onnx C API loader
+  backend_sherpa.rs # streaming worker (same thread model as the old Vosk worker)
+  sherpa_paths.rs   # env resolution + validation (APPDATA DLC wiring pending)
+  install.rs        # generic DLC primitives (types + contract shapes)
 src/predict/
-  mod.rs            # suggest(prefix, context) -> PredictCandidates
-  lexicon.rs        # v1: local frequency trie, no model
-  ort_lm.rs         # v2: quantized small LM via ort_loader
+  mod.rs            # Predictor::suggest facade
+  lexicon.rs        # v1: ESDB-derived wordlist, no model
+  words.txt         # embedded lexicon (attribution header inside)
+  # ort_lm.rs       # v2: quantized small LM via shared ORT loader (pending)
 
 %APPDATA%\sdsc-utils\lib\
   ort\runtimes\<ver>\        # onnxruntime.dll (shared)
   stt\sherpa\runtimes\<ver>\ # sherpa-onnx-c-api.dll
   stt\sherpa\models\<id>\    # encoder/decoder/joiner .onnx + tokens.txt + config
-  predict\models\<id>\       # separate LM payload
+  predict\models\<id>\       # separate LM payload (pending)
 ```
 
 Exact names TBD; each engine keeps its own `lib\<area>\...` folder.
 
 ## Plan
 
-### 0. Spike (timeboxed, scratch branch)
+### 0. Spike (landed)
 
-- sherpa shared-MT (`~24MB`) vs. static (`~242MB` class): confirm shared-MT + `/MT` CRT agreement with the existing CEF `/MT` requirement.
-- Candidate STT models: small streaming int8 Zipformer vs. SenseVoice/Paraformer/Whisper-tiny — size/accuracy/CPU on min-spec, offline, Apache-2.0 (or compatible) licensing.
-- Endpointing/VAD behavior vs. Vosk (drives candidate-layer timing), hypothesis/n-best shape vs. current `max_alternatives=3`.
-- `sherpa_onnx` crate vs. raw C-API dynamic loading; thread model (dedicated worker, no `tokio` in app code, no global `iced::time::every`).
-- Linux story for the same loader pattern; MSIX optional-package deferral (same as Vosk: APPDATA first).
-- Predict LM candidates: quantized small LM size/quality/licensing; confirm sherpa itself provides no text-prediction path.
+- ~~sherpa shared-MT vs. static~~ → shared-MT confirmed (8.2 MB, no MSVC redist); `/MT` satisfied.
+- ~~Candidate STT models~~ → Zipformer en-06-26 int8 left-128 (~73 MB, Apache-2.0); rejects documented in findings.
+- ~~Endpointing/VAD, hypothesis/n-best~~ → endpoint built in; no n-best → single-candidate decision.
+- ~~`sherpa_onnx` crate vs. raw C-API~~ → raw C-API dynamic loading; dedicated worker thread.
+- ~~Predict LM candidates~~ → v1 lexicon, no model; sherpa has no text-prediction path.
 
-### 1. Backend seam (keep Vosk green)
+### 1. Backend seam (landed)
 
-- Rename `backend.rs` → `backend_vosk.rs`; introduce backend trait + `SDSC_STT_BACKEND` selector; `start()` dispatches, `SpeechEvent` unchanged.
-- Unit tests for sherpa JSON → `SpeechCandidate` mapping mirror `parse_result_candidates` tests. Mock env + `osk.dictation` replay keep working for both backends.
+- `audio.rs` extracted (shared capture); sherpa-only `start()`; `SpeechEvent` unchanged. Mock env + `osk.dictation` replay keep working.
 
-### 2. Shared ORT loader + sherpa backend (flagged)
+### 2. Shared ORT loader + sherpa backend (worker + hotwords + prewarm landed; loader pending)
 
-- `ort_loader.rs` with `AddDllDirectory` handling and CEF coexistence audit.
-- `backend_sherpa.rs` worker: `Loading` → `Started` → `Hypothesis`/`ResultCandidates`/`Level`/`Error`/`Stopped`, reusing `AudioNormState` and prewarm/model-cache semantics.
-- Debug `SDSC_SHERPA_*` env overrides mirroring `SDSC_VOSK_*`.
+- `backend_sherpa.rs` worker: `Loading` → `Started` → `Hypothesis`/`ResultCandidates`/`Level`/`Error`/`Stopped`, reusing `AudioNormState`.
+- `SDSC_SHERPA_*` env overrides for local QA.
+- Contextual hotwords: OSK sessions supply phrases; non-empty list switches the session to `modified_beam_search` with a `hotwords_score` spike default of 1.5, else greedy. Tuning (score, per-line boosts, beam CPU cost, false-boost QA) is deferred to a dedicated hotwords spike.
+- Recognizer pool + prewarm: single-slot cache keyed by (model dir, normalized hotwords); sessions take on start and return on stop. `prewarm_current_model()` runs on OSK open and after installs.
+- Pending: shared `ort\runtimes\<ver>\onnxruntime.dll` convergence + `AddDllDirectory` handling and CEF coexistence audit.
 
-### 3. DLC + Settings
+### 3. DLC + Settings (landed 2026-12-10)
 
-- ORT runtime + sherpa runtime/model manifests, versioned dirs, current pointers, stale cleanup. Consent copy for size/license/source and unverified-hash case (same pattern as the Vosk consent flow).
-- Home Settings: backend selector + per-engine runtime/model rows; readiness surfaces through the OSK dictation path as today.
+- Home Settings speech rows re-added: engine + model rows with status/install/cancel/progress, consent-before-download. No model picker (single default model).
+- `install_sherpa_runtime` (shared-MT tarball, pinned SHA-256) + `install_sherpa_model` (per-file download with HF SHAs) under `lib/sherpa/...`, versioned dirs, `current-*` pointers, stale cleanup on replace.
+- Sherpa resolution order: `SDSC_SHERPA_*` env override, then APPDATA DLC store.
+- Pending: shared `ort\runtimes\<ver>\` convergence (runtime currently ships ORT inside the sherpa payload); `AddDllDirectory` handling and CEF coexistence audit.
 
 ### 4. Predictive text v1 (no ONNX required)
 
-- `lexicon.rs` + suggestion strip in OSK `Keyboard` mode; D-pad moves, Cross commits via `OskSession::insert_text`, Circle dismisses; works with STT uninstalled.
-- Mock env (`SDSC_PREDICT_MOCK_*`), replay steps, `predict.*` trace tokens.
+- `lexicon.rs` + suggestion strip in OSK `Keyboard` mode (landed): D-pad moves, Cross commits the remainder via `OskSession::insert_text`, Circle dismisses; works with STT uninstalled. ESDB-derived `words.txt` (74k, attribution header).
+- Game-word overlay (landed): `Predictor::set_overlay` fed from the games catalog on every OSK open, recency-ordered (`game_words` normalizes titles, drops numeral fragments). Overlay ranks before the static list, deduped, capped at 512 words. Purely local titles.
+- `predict.*` trace tokens (landed: `osk.predict.suggest`, `osk.predict.commit`).
+- Mock env / replay extension for predict: pending (predictor is deterministic; no mock needed yet).
 
 ### 5. Predictive LM v2 (ONNX)
 
@@ -99,13 +106,18 @@ Exact names TBD; each engine keeps its own `lib\<area>\...` folder.
 
 - When behavior lands: move durable rules into `browser.md` (OSK/packaging), `navigation.md` (suggestion-strip mapping, only if stable contract), `testing.md` (QA matrix additions). Delete or narrow this note per the one-canonical-home rule.
 
-## Benchmark (Vosk vs. sherpa, before switching defaults)
+## Benchmark (sherpa tuning; Vosk removed 2026-12-09, no gate)
 
 - Real-mic QA on the known-bad left-only quiet mic (post-gain meter must match STT input).
 - Transcript quality before/after on the same `speech-last-capture.wav` inputs.
 - Endpoint timing into `Reviewing`, n-best usefulness (3 vs. 5), partial stability.
 - Cold start / `prewarm` cost, steady-state CPU/RAM, 50MB vs. 128MB+ model tiers.
 - `stt.audio:*` channel-switch/gain sanity (stable selection, gain not pegged).
+
+### Ground rules (added 2026-12-09, from live mic QA)
+
+- Compare transcripts **case-insensitively**: Zipformer 06-26's BPE vocabulary is uppercase-only (LibriSpeech convention; verified in `tokens.txt`). Casing is model vocabulary, not an accuracy signal.
+- Never naive-lowercase in the backend: it mangles acronyms/proper nouns and hides engine output. Casing/punctuation restoration belongs to a sherpa text-processing follow-up (`rule_fsts`/`rule_fars`/punctuation model + DLC consent), not the STT path.
 
 ## Risks / checks
 
@@ -117,10 +129,11 @@ Exact names TBD; each engine keeps its own `lib\<area>\...` folder.
 
 ## Open questions
 
-1. Side-by-side long-term or sherpa-only after benchmark? (Recommendation: side-by-side behind Settings until real-mic QA closes.)
-2. Model-size ceiling for default install (40MB small vs. 128MB+ tier)?
-3. Predict scope v1: word-complete only, or next-word too? (Recommendation: word-complete first.)
+1. ~~Side-by-side long-term or sherpa-only?~~ Decided 2026-12-09: sherpa-only, Vosk removed (no benchmark gate).
+2. Model-size ceiling for default install (73 MB Zipformer vs. 44 MB en-20M fallback)?
+3. Predict scope v1: word-complete only (landed), or next-word too?
 4. Languages beyond en-us for either service, and who curates the catalog?
+5. Hotwords tuning is deferred to a dedicated spike (score default, per-line boost syntax, beam CPU cost, false-boost QA set). Mechanism landed; do not tune inline.
 
 ## Spike findings (models, 2026-12-09)
 
@@ -141,3 +154,8 @@ Exact names TBD; each engine keeps its own `lib\<area>\...` folder.
 - **Endpointing is built in** (`enable_endpoint=1` + trailing-silence rules, host polls `IsEndpoint` then `Reset`) — no VAD model required. Standalone Silero/Ten VAD is a separate host-driven API, not wired into the online path.
 - **Licenses clean:** sherpa-onnx Apache-2.0, ONNX Runtime MIT.
 - **Open verification items for the prototype:** `dumpbin /exports` undecorated C names for `GetProcAddress`; `onnxruntime_providers_shared.dll` load order; `num_threads`/`provider="cpu"` + greedy vs `modified_beam_search` tuning on min-spec CPU; 16 kHz resample point; Linux `dlopen` path (Vosk's Linux loader is also unimplemented — same new work).
+- **Decision (2026-12-09): single-candidate sherpa.** Sherpa finalized output maps to a one-item `ResultCandidates` list through the same explicit-commit layer; Vosk stays the default for ranked alternatives until the benchmark decides. No n-best emulation via re-decode.
+
+## Dropped Vosk (2026-12-09)
+
+Product decision, no benchmark gate: Vosk removed outright, sherpa-onnx is the only STT engine. Deleted `backend_vosk.rs`, `vosk_ffi.rs`, Vosk resolvers (`runtime.rs`, `model.rs` with `MODEL_CATALOG`), `app/speech.rs`, and the Home Settings speech install/manage UI. `src/speech/audio.rs` keeps the shared capture path (norm/AGC/meter/capture-wav); `install.rs` is reduced to manifest/progress/error/option types pending sherpa DLC wiring. Sherpa resolves via `SDSC_SHERPA_*` env only until step 3 re-adds Settings install rows; OSK dictation degrades to actionable "not configured" errors. No `SDSC_STT_BACKEND` selector, no prewarm/model cache yet (sherpa reloads the model per session — cold-start cost to measure).

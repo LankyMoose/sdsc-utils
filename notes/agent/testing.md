@@ -49,8 +49,9 @@ prove a clean release because `cfg(debug_assertions)` compiles out whole items.
   `python scripts/test_logs.py`, and `python scripts/test_search.py`, then
   `cargo fmt --all` on staged `.rs` files and re-stages them.
   `.githooks/pre-push` runs `scripts/ci.sh`. Bypass only with `--no-verify`.
-- CI push triggers are `main`/`master` (plus all PRs). `browser/main` pushes do
-  not trigger CI by themselves; use a PR or the pre-push hook.
+- GitHub CI triggers are pushes to `main`/`master` (i.e. merges), release
+  tags (`v*`), and manual dispatch. Branches and PRs never trigger it;
+  verification is local via the pre-push hook (`scripts/ci.sh`).
 
 ## Automated UI contract
 

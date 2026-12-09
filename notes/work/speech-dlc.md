@@ -2,8 +2,8 @@
 
 <!-- check-docs: allow-missing -->
 
-**Status:** proposed · **Last verified:** 2026-12-04
-**When to read:** implementing controller-driven dictation/STT for the OSK, replacing the WinRT speech prototype, or adding DLC-backed native speech/runtime assets.
+**Status:** SUPERSEDED by [onnx-pivot.md](onnx-pivot.md) — Vosk backend removed 2026-12-09. Kept for DLC/engine-choice history only; do not implement from this note. **Last verified:** 2026-12-04
+**When to read:** historical reference for the WinRT→Vosk pivot and the DLC install-pattern design (download/sha/zip/progress/cancel) that `src/speech/install.rs` types preserve.
 **Contracts:** [browser.md](../agent/browser.md), [shell.md](../agent/shell.md), [navigation.md](../agent/navigation.md), [testing.md](../agent/testing.md)
 
 ## Problem

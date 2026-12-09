@@ -178,7 +178,7 @@ fn home_tap_message(
     if action.action != PadButtonAction::Tap {
         return None;
     }
-    let modal = state.apps_info.is_some() || state.apps_menu.is_some() || state.speech_models_open;
+    let modal = state.apps_info.is_some() || state.apps_menu.is_some();
     match action.button {
         PadButton::Cross => Some(home_view::HomeMessage::Confirm),
         PadButton::Circle => Some(home_view::HomeMessage::Close),
@@ -632,7 +632,6 @@ impl App {
                 if self.home_state.settings_open
                     || self.home_state.apps_info.is_some()
                     || self.home_state.apps_menu.is_some()
-                    || self.home_state.speech_models_open
                 {
                     return Task::none();
                 }
@@ -667,9 +666,6 @@ impl App {
                         iced::widget::operation::AbsoluteOffset { x: 0.0, y: offset },
                     );
                 }
-                if self.home_state.speech_models_open {
-                    return Task::none();
-                }
                 if self.home_state.settings_open {
                     // Selector dropdowns are menu-driven; Left/Right is inert.
                     return self.home_settings_adjust(delta);
@@ -703,11 +699,6 @@ impl App {
                         iced::widget::operation::AbsoluteOffset { x: 0.0, y: offset },
                     );
                 }
-                if self.home_state.speech_models_open {
-                    let outcome = self.home_state.speech_models_move(delta);
-                    self.apply_move_outcome(outcome);
-                    return Task::none();
-                }
                 if self.home_state.settings_open {
                     let outcome = if self.home_state.settings_menu_open() {
                         self.home_state.settings_menu_move(delta)
@@ -732,9 +723,6 @@ impl App {
                 Task::none()
             }
             HomeMessage::SettingsToggle => {
-                if self.home_state.speech_models_open {
-                    return Task::none();
-                }
                 self.apply_action_outcome(ActionOutcome::Accepted {
                     cue: NavCue::Action,
                 });
@@ -768,8 +756,6 @@ impl App {
                 if self.home_state.apps_info.is_some() {
                     self.home_state.close_app_info();
                     Task::none()
-                } else if self.home_state.speech_models_open {
-                    self.home_speech_model_confirm()
                 } else if self.home_state.settings_open {
                     if self.home_state.settings_menu_open() {
                         self.home_settings_menu_confirm()
@@ -787,9 +773,6 @@ impl App {
             HomeMessage::Close => {
                 if self.home_state.apps_info.is_some() {
                     self.home_state.close_app_info();
-                    Task::none()
-                } else if self.home_state.speech_models_open {
-                    self.home_state.close_speech_models();
                     Task::none()
                 } else if self.home_state.settings_open {
                     if self.home_state.settings_menu_open() {
@@ -829,39 +812,6 @@ impl App {
             return Task::none();
         }
         self.apps_menu_action(action)
-    }
-
-    fn home_speech_model_confirm(&mut self) -> Task<Message> {
-        let rows = self.home_state.speech_model_rows();
-        let Some(row) = rows.get(self.home_state.speech_models_focus).cloned() else {
-            return Task::none();
-        };
-        if self.home_state.speech_installing == Some(home_view::SpeechInstallKind::Model)
-            && self.home_state.speech_selected_model_id == row.id
-        {
-            self.apply_action_outcome(ActionOutcome::Accepted {
-                cue: NavCue::Action,
-            });
-            return self.cancel_speech_install();
-        }
-        if row.installed {
-            self.apply_action_outcome(ActionOutcome::Accepted {
-                cue: NavCue::Action,
-            });
-            let task = self.select_speech_model(&row.id);
-            self.home_state.close_speech_models();
-            return task;
-        }
-        self.apply_action_outcome(ActionOutcome::Accepted {
-            cue: NavCue::Action,
-        });
-        self.home_state.speech_selected_model_id = row.id.clone();
-        self.home_state.speech_model_consent_armed = false;
-        self.home_state.speech_install_error = None;
-        crate::platform::app_log::info(format!("speech: model selected id={}", row.id));
-        let task = self.start_speech_model_install();
-        self.home_state.close_speech_models();
-        task
     }
 
     fn apps_menu_action(&mut self, action: home_view::AppAction) -> Task<Message> {
@@ -993,11 +943,8 @@ impl App {
                     == Some(crate::ui::home::SpeechInstallKind::Model)
                 {
                     self.cancel_speech_install()
-                } else if self.home_state.speech_model_consent_armed {
-                    self.start_speech_model_install()
                 } else {
-                    self.home_state.open_speech_models();
-                    Task::none()
+                    self.start_speech_model_install()
                 }
             }
             _ => Task::none(),
@@ -1023,13 +970,6 @@ impl App {
             home_view::HomeSettingChoice::DownloadLimit(limit) => {
                 self.apply_install_download_limit(limit);
                 Task::none()
-            }
-            home_view::HomeSettingChoice::SpeechModel(id) => {
-                self.home_state.speech_selected_model_id = id.to_string();
-                self.home_state.speech_model_consent_armed = false;
-                self.home_state.speech_install_error = None;
-                crate::platform::app_log::info(format!("speech: model selected id={id}"));
-                self.start_speech_model_install()
             }
         }
     }

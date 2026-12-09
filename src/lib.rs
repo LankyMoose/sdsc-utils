@@ -26,6 +26,7 @@ pub mod games;
 pub mod hosted;
 pub mod persist;
 pub mod platform;
+pub mod predict;
 pub mod session;
 pub mod speech;
 pub mod ui;
