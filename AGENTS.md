@@ -105,9 +105,9 @@ cargo build
   commit.
 - `.githooks/pre-commit` formats staged `.rs` files; `.githooks/pre-push` runs
   `scripts/ci.sh`. Bypass only with `--no-verify`.
-- GitHub CI runs only when cutting a release (`v*` tags, or manual dispatch).
-  Pushes and PRs never trigger it; verification is local via the pre-push
-  hook (`scripts/ci.sh`).
+- GitHub CI runs only on merges to `main`/`master`, release tags (`v*`), or
+  manual dispatch. Branches and PRs never trigger it; day-to-day verification
+  is local via the pre-push hook (`scripts/ci.sh`).
 - `cef-engine` is the default feature. CEF needs CMake + Ninja on `PATH`; its
   distribution downloads to `OUT_DIR` (~427 MB; `CEF_PATH` shares it).
   `--no-default-features` is the UI-only iteration build. Locally, `sccache`
