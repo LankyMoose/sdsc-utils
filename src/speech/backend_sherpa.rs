@@ -212,9 +212,10 @@ fn run(
                 );
             }
         }
-        unsafe {
-            api.stream_decode(recognizer, stream);
-            while api.stream_is_ready(recognizer, stream) != 0 {
+        // Decode only while the stream reports ready: the C API aborts the
+        // process when Decode runs with fewer frames than the chunk needs.
+        while unsafe { api.stream_is_ready(recognizer, stream) } != 0 {
+            unsafe {
                 api.stream_decode(recognizer, stream);
             }
         }
@@ -267,9 +268,13 @@ fn run(
         unsafe {
             api.stream_input_finished(stream);
             for _ in 0..5 {
-                api.stream_decode(recognizer, stream);
+                let mut decoded = false;
                 while api.stream_is_ready(recognizer, stream) != 0 {
                     api.stream_decode(recognizer, stream);
+                    decoded = true;
+                }
+                if !decoded {
+                    break;
                 }
             }
         }
