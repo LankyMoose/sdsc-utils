@@ -74,6 +74,9 @@ impl App {
     /// close policy; OSK only renders and emits semantic output.
     pub(crate) fn request_osk_open(&mut self, session: Box<dyn OskSession>) -> Task<Message> {
         let label = session.label();
+        // Library words change with scans, edits, and launches; refresh the
+        // predictor overlay on every open so completions track the catalog.
+        self.refresh_predict_overlay();
         if self.osk.state.open {
             if self.osk.state.host_label != label {
                 let _ = self.stop_osk_dictation("target_change");

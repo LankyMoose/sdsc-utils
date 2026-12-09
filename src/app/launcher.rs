@@ -2346,6 +2346,48 @@ impl App {
         (ms > 0).then_some(ms)
     }
 
+    /// Refresh the OSK predictor's game-word overlay from the catalog, most
+    /// recently played first. Called when the OSK opens so completions track
+    /// library scans, catalog edits, and launches without extra hooks.
+    /// Purely local library titles; no telemetry.
+    pub(crate) fn refresh_predict_overlay(&mut self) {
+        let steam_by_id = &self.steam_by_id;
+        let games = &self.games;
+        let title_of = |entry: &crate::games::GameEntry| match entry {
+            crate::games::GameEntry::Steam { appid } => steam_by_id
+                .get(appid)
+                .map(|g| g.name.clone())
+                .or_else(|| games.steam_display_name(*appid).map(str::to_string))
+                .unwrap_or_else(|| format!("Steam {appid}")),
+            crate::games::GameEntry::Manual { title, .. } => title.clone(),
+        };
+        let played_at_ms = |entry: &crate::games::GameEntry| {
+            let catalog_ms = games.last_played(entry).unwrap_or(0);
+            let steam_ms = match entry {
+                crate::games::GameEntry::Steam { appid } => steam_by_id
+                    .get(appid)
+                    .and_then(|g| g.last_played_unix)
+                    .map(|secs| secs.saturating_mul(1000))
+                    .unwrap_or(0),
+                crate::games::GameEntry::Manual { .. } => 0,
+            };
+            catalog_ms.max(steam_ms)
+        };
+        // Stable sort: played entries by recency, unplayed keep catalog order.
+        let mut titled: Vec<(u64, String)> = games
+            .entries
+            .iter()
+            .map(|e| (played_at_ms(e), title_of(e)))
+            .collect();
+        titled.sort_by_key(|t| std::cmp::Reverse(t.0));
+        let titles: Vec<String> = titled.into_iter().map(|(_, title)| title).collect();
+        let words = crate::predict::game_words(
+            titles.iter().map(String::as_str),
+            crate::predict::OVERLAY_WORD_LIMIT,
+        );
+        self.osk.predictor.set_overlay(words);
+    }
+
     pub(crate) fn display_catalog(&self) -> Vec<crate::games::GameEntry> {
         let steam_by_id = &self.steam_by_id;
         // Keep uninstalled Steam entries so rows can render as View in Steam

@@ -88,6 +88,7 @@ Exact names TBD; each engine keeps its own `lib\<area>\...` folder.
 ### 4. Predictive text v1 (no ONNX required)
 
 - `lexicon.rs` + suggestion strip in OSK `Keyboard` mode (landed): D-pad moves, Cross commits the remainder via `OskSession::insert_text`, Circle dismisses; works with STT uninstalled. ESDB-derived `words.txt` (74k, attribution header).
+- Game-word overlay (landed): `Predictor::set_overlay` fed from the games catalog on every OSK open, recency-ordered (`game_words` normalizes titles, drops numeral fragments). Overlay ranks before the static list, deduped, capped at 512 words. Purely local titles.
 - `predict.*` trace tokens (landed: `osk.predict.suggest`, `osk.predict.commit`).
 - Mock env / replay extension for predict: pending (predictor is deterministic; no mock needed yet).
 
