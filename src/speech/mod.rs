@@ -4,11 +4,14 @@
 //! primitive. Backends emit [`SpeechEvent`]s on a stream; the app maps them
 //! into iced messages without blocking the UI.
 //!
-//! Real STT is provided by a dynamically-loaded Vosk runtime/model DLC (see
-//! `notes/work/speech-dlc.md`). Debug builds support mock injection via
+//! Real STT is provided by a dynamically-loaded engine DLC (Vosk by default;
+//! `backend_sherpa` scaffold selectable via `SDSC_STT_BACKEND=sherpa` in
+//! debug/test builds). Debug builds support mock injection via
 //! `SDSC_MOCK_STT_*` env vars and replay `osk.dictation`.
 
-mod backend;
+#[cfg(any(debug_assertions, test))]
+mod backend_sherpa;
+mod backend_vosk;
 pub mod install;
 pub mod model;
 pub mod runtime;
@@ -18,6 +21,7 @@ mod vosk_ffi;
 use iced::futures::StreamExt;
 use iced::futures::{SinkExt, Stream};
 use iced::stream;
+use std::path::PathBuf;
 use std::pin::Pin;
 
 /// One candidate transcript from STT.
@@ -125,11 +129,39 @@ fn start_real() -> (SpeechHandle, SpeechStream) {
         }
     };
     crate::platform::app_log::info(format!(
-        "speech: starting vosk runtime={} model={}",
+        "speech: starting {} runtime={} model={}",
+        backend_name(),
         runtime.display(),
         model.display()
     ));
-    backend::start_vosk(runtime, model)
+    start_backend(runtime, model)
+}
+
+/// Backend name for logging. Kept as a plain string (not an enum) so release
+/// builds have no debug-only variants to gate.
+fn backend_name() -> &'static str {
+    #[cfg(any(debug_assertions, test))]
+    if matches!(
+        std::env::var("SDSC_STT_BACKEND").as_deref(),
+        Ok(v) if v.trim().eq_ignore_ascii_case("sherpa")
+    ) {
+        return "sherpa";
+    }
+    "vosk"
+}
+
+/// STT engine dispatch. Vosk is the default in all profiles; sherpa is a
+/// single-candidate scaffold (no n-best API) selectable in debug/test builds
+/// via `SDSC_STT_BACKEND=sherpa`. Release builds always use Vosk.
+fn start_backend(runtime: PathBuf, model: PathBuf) -> (SpeechHandle, SpeechStream) {
+    #[cfg(any(debug_assertions, test))]
+    if matches!(
+        std::env::var("SDSC_STT_BACKEND").as_deref(),
+        Ok(v) if v.trim().eq_ignore_ascii_case("sherpa")
+    ) {
+        return backend_sherpa::start_sherpa(runtime, model);
+    }
+    backend_vosk::start_vosk(runtime, model)
 }
 
 #[cfg(debug_assertions)]
@@ -324,14 +356,14 @@ pub fn prewarm_current_model() {
         model::ModelStatus::Ready(dir) => dir,
         _ => return,
     };
-    backend::prewarm_model(runtime, model);
+    backend_vosk::prewarm_model(runtime, model);
 }
 
 pub fn clear_model_cache() {
-    backend::clear_model_cache();
+    backend_vosk::clear_model_cache();
 }
 
-fn start_unavailable(reason: &str) -> (SpeechHandle, SpeechStream) {
+pub(crate) fn start_unavailable(reason: &str) -> (SpeechHandle, SpeechStream) {
     let reason = reason.to_string();
     let stream = stream::channel(4, async move |mut output| {
         let _ = output.send(SpeechEvent::Error(reason)).await;
