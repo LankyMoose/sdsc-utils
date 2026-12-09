@@ -107,6 +107,11 @@ Exact names TBD; each engine keeps its own `lib\<area>\...` folder.
 - Cold start / `prewarm` cost, steady-state CPU/RAM, 50MB vs. 128MB+ model tiers.
 - `stt.audio:*` channel-switch/gain sanity (stable selection, gain not pegged).
 
+### Ground rules (added 2026-12-09, from live mic QA)
+
+- Compare transcripts **case-insensitively**: Zipformer 06-26's BPE vocabulary is uppercase-only (LibriSpeech convention; verified in `tokens.txt`), Vosk small-en emits lowercase. Casing is model vocabulary, not an accuracy signal.
+- Never naive-lowercase in the backend: it mangles acronyms/proper nouns and hides engine output. Casing/punctuation restoration belongs to a sherpa text-processing follow-up (`rule_fsts`/`rule_fars`/punctuation model + DLC consent), not the STT path.
+
 ## Risks / checks
 
 - **Two ORT copies:** must converge on one `ort\runtimes\<ver>`; audit at packaging and at load (`ort.load` trace with resolved paths).
