@@ -121,3 +121,13 @@ Exact names TBD; each engine keeps its own `lib\<area>\...` folder.
 2. Model-size ceiling for default install (40MB small vs. 128MB+ tier)?
 3. Predict scope v1: word-complete only, or next-word too? (Recommendation: word-complete first.)
 4. Languages beyond en-us for either service, and who curates the catalog?
+
+## Spike findings (models, 2026-12-09)
+
+- **sherpa-onnx is speech/audio-only — confirmed.** No text-in/text-out prediction API exists (C API index, PyPI feature table, README); `OnlineLMConfig`/`OfflineLMConfig` are ASR-decoding adjuncts (shallow fusion / n-best rescoring), not standalone predictors. Predictive text stays a separate plain-ORT service, as the plan already assumes.
+- **STT default: `sherpa-onnx-streaming-zipformer-en-2023-06-26`, int8, one chunk variant.** ~73 MB installed (encoder 71.1 MB + decoder 1.31 MB + joiner 259 KB + `tokens.txt` + `bpe.model`), Apache-2.0, true streaming API with partials. Spike both chunk variants (left-64 / left-128), default left-128 pending benchmark. Fallback if the size ceiling is hard: `en-20M` int8 (~44 MB, same license, LibriSpeech-only training = narrower acoustics).
+- **Rejected:** 06-21 (190 MB+, superseded by 06-26 at ⅓ size), Whisper-via-sherpa (offline-only, no partials — doesn't fit the streaming dictation path), SenseVoice (offline-only + non-standard FunASR license + 228 MB), streaming Paraformer (Chinese-centric, 226 MB, no timestamps), Parakeet (631 MB, offline-only).
+- **Verification:** HuggingFace mirrors expose per-file LFS SHA-256 via the API JSON — pin those in the catalog manifest (fits the existing `install.rs` sha256 primitive). Avoid the GitHub `asr-models` tarballs: no published checksums.
+- **Quality signal (unverified):** one third-party on-device benchmark reports streaming Zipformer (71 MB) at substantially lower WER than `vosk-model-small-en-us-0.15` in the same size class. Reproduce in our own benchmark (§Benchmark) — not proof.
+- **Predict v1: frequency-trie/lexicon, no model** (~1–5 MB wordlist, no download, no consent, no mic/ORT dependency). v2 candidates both carry integration tax (tokenizer + autoregressive KV-cache loop, likely ORT-GenAI-style): Xenova distilgpt2 merged-quantized (~85 MB, license unresolved — verify upstream before shipping) or SmolLM2-135M q4f16 (~118 MB, Apache-2.0 but over the ~100 MB ceiling). Matches the "word-complete first" scope: neither beats a trie enough on a D-pad keyboard to justify v1 complexity.
+- Pending: loader/integration-path findings (shared vs static, /MT CRT, Rust crate vs C-API dynamic loading) — second spike report.
