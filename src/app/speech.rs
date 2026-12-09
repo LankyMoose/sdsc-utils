@@ -241,6 +241,7 @@ impl App {
         if generation != self.speech_install_generation {
             return Task::none();
         }
+        crate::speech::prewarm_current_model();
         self.home_state.speech_model_consent_armed = false;
         match outcome {
             SpeechInstallOutcome::Installed { kind, path } => {

@@ -76,11 +76,12 @@ Exact names TBD; each engine keeps its own `lib\<area>\...` folder.
 
 - `audio.rs` extracted (shared capture); sherpa-only `start()`; `SpeechEvent` unchanged. Mock env + `osk.dictation` replay keep working.
 
-### 2. Shared ORT loader + sherpa backend (worker + hotwords landed; loader pending)
+### 2. Shared ORT loader + sherpa backend (worker + hotwords + prewarm landed; loader pending)
 
 - `backend_sherpa.rs` worker: `Loading` → `Started` → `Hypothesis`/`ResultCandidates`/`Level`/`Error`/`Stopped`, reusing `AudioNormState`.
 - `SDSC_SHERPA_*` env overrides for local QA.
-- Contextual hotwords: OSK sessions supply phrases; non-empty list switches the session to `modified_beam_search` with a `hotwords_score` spike default of 1.5, else greedy.
+- Contextual hotwords: OSK sessions supply phrases; non-empty list switches the session to `modified_beam_search` with a `hotwords_score` spike default of 1.5, else greedy. Tuning (score, per-line boosts, beam CPU cost, false-boost QA) is deferred to a dedicated hotwords spike.
+- Recognizer pool + prewarm: single-slot cache keyed by (model dir, normalized hotwords); sessions take on start and return on stop. `prewarm_current_model()` runs on OSK open and after installs.
 - Pending: shared `ort\runtimes\<ver>\onnxruntime.dll` convergence + `AddDllDirectory` handling and CEF coexistence audit.
 
 ### 3. DLC + Settings (landed 2026-12-10)
@@ -132,7 +133,7 @@ Exact names TBD; each engine keeps its own `lib\<area>\...` folder.
 2. Model-size ceiling for default install (73 MB Zipformer vs. 44 MB en-20M fallback)?
 3. Predict scope v1: word-complete only (landed), or next-word too?
 4. Languages beyond en-us for either service, and who curates the catalog?
-5. Hotwords tuning: `hotwords_score` default (1.5 spike), per-line boost syntax (verify against header), beam CPU cost on min-spec, false-boost QA set.
+5. Hotwords tuning is deferred to a dedicated spike (score default, per-line boost syntax, beam CPU cost, false-boost QA set). Mechanism landed; do not tune inline.
 
 ## Spike findings (models, 2026-12-09)
 

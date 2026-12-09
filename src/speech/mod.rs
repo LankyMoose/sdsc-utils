@@ -109,6 +109,21 @@ fn start_real(hotwords: &[String]) -> (SpeechHandle, SpeechStream) {
     backend_sherpa::start_sherpa(runtime, model, hotwords)
 }
 
+/// Preload the configured sherpa model in the background so the first
+/// dictation session finds a warm recognizer in the pool. No-op when
+/// nothing is configured.
+pub fn prewarm_current_model() {
+    let runtime = match sherpa_paths::resolve_runtime_dir() {
+        Ok(dir) => dir,
+        Err(_) => return,
+    };
+    let model = match sherpa_paths::resolve_model_files() {
+        Ok(files) => files,
+        Err(_) => return,
+    };
+    backend_sherpa::prewarm(runtime, model);
+}
+
 #[cfg(debug_assertions)]
 fn mock_from_env() -> Option<(SpeechHandle, SpeechStream)> {
     let candidates = mock_candidates_from_env();

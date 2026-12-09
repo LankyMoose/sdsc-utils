@@ -11,15 +11,17 @@
 //! only the final resample step (device rate to 16 kHz float32) is sherpa-specific.
 
 use crate::speech::audio;
-use crate::speech::sherpa_ffi::{SherpaApi, SherpaOnnxOnlineRecognizerConfig};
+use crate::speech::sherpa_ffi::{
+    SherpaApi, SherpaOnnxOnlineRecognizer, SherpaOnnxOnlineRecognizerConfig,
+};
 use crate::speech::sherpa_paths::SherpaModelFiles;
 use crate::speech::{SpeechCandidate, SpeechEvent, SpeechHandle, SpeechStream};
 use iced::futures::{SinkExt, StreamExt};
 use iced::stream;
 use std::ffi::{CString, c_int};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Sample rate the bundled transducer models expect.
 const MODEL_SAMPLE_RATE: u32 = 16_000;
@@ -27,6 +29,91 @@ const MODEL_SAMPLE_RATE: u32 = 16_000;
 const MODEL_FEATURE_DIM: i32 = 80;
 /// ONNX Runtime threads for the recognizer (spike default; tune in benchmark).
 const NUM_THREADS: i32 = 2;
+
+/// Pool of one: the most recently used recognizer, handed out exclusively.
+/// A worker takes it at session start and returns it at session end; at most
+/// one owner exists at a time, so no sharing hazards. A model switch or a
+/// second concurrent session simply creates (and later replaces) it.
+static RECOGNIZER_CACHE: OnceLock<Mutex<Option<CachedRecognizer>>> = OnceLock::new();
+
+struct CachedRecognizer {
+    dir: PathBuf,
+    /// Normalized hotwords the recognizer was built with. Beam search bakes
+    /// them in at creation, so a cached recognizer is only reusable for the
+    /// same hotword set.
+    hotwords: Vec<String>,
+    api: SherpaApi,
+    recognizer: *const SherpaOnnxOnlineRecognizer,
+}
+
+// Raw pointers cross threads only inside the pool or a single worker;
+// the pool hands out exclusive ownership, never shared use.
+unsafe impl Send for CachedRecognizer {}
+
+fn cache() -> &'static Mutex<Option<CachedRecognizer>> {
+    RECOGNIZER_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn take_cached(
+    dir: &Path,
+    hotwords: &[String],
+) -> Option<(SherpaApi, *const SherpaOnnxOnlineRecognizer)> {
+    let mut guard = cache().lock().ok()?;
+    let cached = guard.as_ref()?;
+    if cached.dir != dir || cached.hotwords != hotwords {
+        return None;
+    }
+    let cached = guard.take()?;
+    Some((cached.api, cached.recognizer))
+}
+
+fn put_cached(
+    dir: PathBuf,
+    hotwords: Vec<String>,
+    api: SherpaApi,
+    recognizer: *const SherpaOnnxOnlineRecognizer,
+) {
+    let evicted = cache().lock().ok().and_then(|mut guard| {
+        guard.replace(CachedRecognizer {
+            dir,
+            hotwords,
+            api,
+            recognizer,
+        })
+    });
+    if let Some(old) = evicted {
+        crate::platform::app_log::info("speech: sherpa evicting stale cached recognizer");
+        unsafe {
+            old.api.recognizer_destroy(old.recognizer);
+        }
+    }
+}
+
+/// Load the configured model in the background so the first dictation
+/// session finds it warm. No-op when nothing is configured or the pool
+/// already holds it.
+pub fn prewarm(runtime_dir: PathBuf, model: SherpaModelFiles) {
+    let hit = cache()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|c| c.dir == model.dir))
+        .unwrap_or(false);
+    if hit {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("sdsc-osk-sherpa-prewarm".into())
+        .spawn(move || match create_recognizer(&runtime_dir, &model, &[]) {
+            Ok((api, recognizer)) => {
+                crate::platform::app_log::info("speech: sherpa prewarm ready");
+                put_cached(model.dir, Vec::new(), api, recognizer);
+            }
+            Err(err) => {
+                crate::platform::app_log::warn(format!("speech: prewarm failed: {err}"));
+            }
+        })
+        .ok();
+}
 
 pub fn start_sherpa(
     runtime_dir: PathBuf,
@@ -72,24 +159,14 @@ pub fn start_sherpa(
     (handle, Box::pin(stream))
 }
 
-fn run(
-    event_tx: iced::futures::channel::mpsc::UnboundedSender<SpeechEvent>,
-    stop: Arc<AtomicBool>,
-    runtime_dir: PathBuf,
-    model: SherpaModelFiles,
-    hotwords: Vec<String>,
-) -> Result<(), String> {
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-
-    let _ = event_tx.unbounded_send(SpeechEvent::Loading(
-        "Loading Sherpa speech model...".to_string(),
-    ));
-    crate::platform::app_log::info(format!(
-        "speech: sherpa loading runtime={} model={}",
-        runtime_dir.display(),
-        model.dir.display()
-    ));
-    let api = SherpaApi::load(&runtime_dir)?;
+/// Build a recognizer for the given runtime + model, loading the model fresh.
+/// Callers should prefer the pool (`take_cached`) and fall back here.
+fn create_recognizer(
+    runtime_dir: &Path,
+    model: &SherpaModelFiles,
+    hotwords: &[String],
+) -> Result<(SherpaApi, *const SherpaOnnxOnlineRecognizer), String> {
+    let api = SherpaApi::load(runtime_dir)?;
     crate::platform::app_log::info(format!(
         "speech: sherpa c-api version {}",
         api.version_str()
@@ -107,7 +184,7 @@ fn run(
     // domains). The model vocabulary is uppercase-only, so normalize here.
     // Beam search is required for hotwords; greedy stays the default otherwise.
     // hotwords_score is a spike default — tune against false boosts.
-    let hotword_lines = normalize_hotwords(&hotwords);
+    let hotword_lines = normalize_hotwords(hotwords);
     let mut c_hotwords_path: Option<CString> = None;
     let mut decoding = "greedy_search";
     if !hotword_lines.is_empty() {
@@ -175,12 +252,39 @@ fn run(
     if recognizer.is_null() {
         return Err("failed to create Sherpa online recognizer".to_string());
     }
+    Ok((api, recognizer))
+}
+
+fn run(
+    event_tx: iced::futures::channel::mpsc::UnboundedSender<SpeechEvent>,
+    stop: Arc<AtomicBool>,
+    runtime_dir: PathBuf,
+    model: SherpaModelFiles,
+    hotwords: Vec<String>,
+) -> Result<(), String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    let _ = event_tx.unbounded_send(SpeechEvent::Loading(
+        "Loading Sherpa speech model...".to_string(),
+    ));
+    crate::platform::app_log::info(format!(
+        "speech: sherpa loading runtime={} model={}",
+        runtime_dir.display(),
+        model.dir.display()
+    ));
+    let (api, recognizer) = match take_cached(&model.dir, &normalize_hotwords(&hotwords)) {
+        Some((api, recognizer)) => {
+            crate::platform::app_log::info("speech: sherpa reusing cached recognizer");
+            (api, recognizer)
+        }
+        None => create_recognizer(&runtime_dir, &model, &hotwords)?,
+    };
     let stream = unsafe { api.stream_create(recognizer) };
     if stream.is_null() {
         unsafe { api.recognizer_destroy(recognizer) };
         return Err("failed to create Sherpa online stream".to_string());
     }
-    let _session = SherpaSession {
+    let session = SherpaSession {
         api: api.clone(),
         recognizer,
         stream,
@@ -340,6 +444,7 @@ fn run(
         );
     }
     crate::platform::app_log::info("speech: sherpa session stopped");
+    session.return_to_pool(model.dir, normalize_hotwords(&hotwords));
 
     Ok(())
 }
@@ -350,6 +455,24 @@ struct SherpaSession {
     stream: *const crate::speech::sherpa_ffi::SherpaOnnxOnlineStream,
 }
 unsafe impl Send for SherpaSession {}
+
+impl SherpaSession {
+    /// Hand the recognizer back to the pool instead of destroying it.
+    /// The stream is always destroyed; only the expensive recognizer is kept.
+    fn return_to_pool(mut self, dir: PathBuf, hotwords: Vec<String>) {
+        unsafe {
+            if !self.stream.is_null() {
+                self.api.stream_destroy(self.stream);
+                self.stream = std::ptr::null();
+            }
+        }
+        let recognizer = std::mem::replace(&mut self.recognizer, std::ptr::null());
+        if !recognizer.is_null() {
+            put_cached(dir, hotwords, self.api.clone(), recognizer);
+        }
+        // `self` drops here with null handles: nothing left to free.
+    }
+}
 
 impl Drop for SherpaSession {
     fn drop(&mut self) {

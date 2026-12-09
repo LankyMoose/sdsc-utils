@@ -121,6 +121,9 @@ impl App {
         // predictor overlay on every open so completions track the catalog.
         self.refresh_predict_overlay();
         self.osk.context = session.context();
+        // Warm the recognizer pool while the user types; the first
+        // dictation then starts without the full model-load cost.
+        crate::speech::prewarm_current_model();
         if self.osk.state.open {
             if self.osk.state.host_label != label {
                 let _ = self.stop_osk_dictation("target_change");
