@@ -463,10 +463,13 @@ fn feed_samples(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChannelMode {
     AutoDominant,
+    #[cfg(any(debug_assertions, test))]
     Average,
+    #[cfg(any(debug_assertions, test))]
     Fixed(usize),
 }
 
+#[cfg(any(debug_assertions, test))]
 impl ChannelMode {
     fn parse(raw: &str) -> Self {
         let raw = raw.trim().to_ascii_lowercase();
@@ -480,6 +483,26 @@ impl ChannelMode {
                 .map(Self::Fixed)
                 .unwrap_or(Self::AutoDominant),
         }
+    }
+}
+
+/// Pick one mono sample from an interleaved multichannel frame.
+/// Release builds only ship `AutoDominant`; the debug/test-only
+/// `Average`/`Fixed` modes live in the debug/test build of this helper.
+#[cfg(not(any(debug_assertions, test)))]
+fn channel_sample(_mode: ChannelMode, frame: &[i16], selected: usize, _divisor: usize) -> i16 {
+    *frame.get(selected).unwrap_or(&frame[0])
+}
+
+#[cfg(any(debug_assertions, test))]
+fn channel_sample(mode: ChannelMode, frame: &[i16], selected: usize, divisor: usize) -> i16 {
+    match mode {
+        ChannelMode::Average => {
+            let sum: i32 = frame.iter().map(|s| *s as i32).sum();
+            (sum / divisor as i32) as i16
+        }
+        ChannelMode::Fixed(idx) => *frame.get(idx).unwrap_or(&frame[0]),
+        ChannelMode::AutoDominant => *frame.get(selected).unwrap_or(&frame[0]),
     }
 }
 
@@ -514,9 +537,15 @@ impl AudioNormState {
         max_gain: f32,
     ) -> Self {
         let channels = (channels as usize).max(1);
+        #[cfg(any(debug_assertions, test))]
         let selected_channel = match mode {
             ChannelMode::Fixed(ch) if ch < channels => ch,
             _ => 0,
+        };
+        #[cfg(not(any(debug_assertions, test)))]
+        let selected_channel = {
+            let _ = mode;
+            0
         };
         let window_target_frames = ((sample_rate.max(1) as usize) * 300 / 1000).max(1);
         Self {
@@ -557,14 +586,7 @@ impl AudioNormState {
             }
             self.window_frames += 1;
 
-            let sample = match self.mode {
-                ChannelMode::Average => {
-                    let sum: i32 = frame.iter().map(|s| *s as i32).sum();
-                    (sum / ch as i32) as i16
-                }
-                ChannelMode::Fixed(idx) => *frame.get(idx).unwrap_or(&frame[0]),
-                ChannelMode::AutoDominant => *frame.get(self.selected_channel).unwrap_or(&frame[0]),
-            };
+            let sample = channel_sample(self.mode, frame, self.selected_channel, ch);
             mono.push(sample);
 
             if self.window_frames >= self.window_target_frames {
@@ -576,14 +598,7 @@ impl AudioNormState {
         // audio in pathological cases; real device buffers should align.
         let rem = data.chunks_exact(ch).remainder();
         if !rem.is_empty() {
-            let sample = match self.mode {
-                ChannelMode::Average => {
-                    let sum: i32 = rem.iter().map(|s| *s as i32).sum();
-                    (sum / rem.len() as i32) as i16
-                }
-                ChannelMode::Fixed(idx) => *rem.get(idx).unwrap_or(&rem[0]),
-                ChannelMode::AutoDominant => *rem.get(self.selected_channel).unwrap_or(&rem[0]),
-            };
+            let sample = channel_sample(self.mode, rem, self.selected_channel, rem.len());
             mono.push(sample);
         }
 

@@ -14,7 +14,9 @@ pub mod model;
 pub mod runtime;
 mod vosk_ffi;
 
-use iced::futures::{SinkExt, Stream, StreamExt};
+#[cfg(debug_assertions)]
+use iced::futures::StreamExt;
+use iced::futures::{SinkExt, Stream};
 use iced::stream;
 use std::pin::Pin;
 
