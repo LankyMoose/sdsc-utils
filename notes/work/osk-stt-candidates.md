@@ -34,8 +34,8 @@ Current OSK dictation (`Mic` key) auto-commits the best final transcription to t
 | `src/ui/osk/mod.rs` | `OskState` (dictation status, hypothesis, level), `view()` renders QWERTY grid + status + hints. Mic key is `OskKey::Mic` in the bottom row. |
 | `src/app/osk.rs` | `toggle_osk_dictation` / `start_osk_dictation` / `stop_osk_dictation`; `on_osk_speech` maps `SpeechEvent::{Started,Hypothesis,Result,Level,Error,Stopped}` to UI state. **`Result` currently auto-commits** via `apply_osk_text(&text)`. |
 | `src/speech/mod.rs` | `SpeechEvent { Started, Hypothesis(String), Result(String), Level(f32), Error(String), Stopped }`, `SpeechHandle`, `start()`. |
-| `src/speech/backend.rs` | Vosk+cpal backend: sets words/partial words, reads final JSON via `json_text` (extracts top `text` only). Also parses partial via `json_partial` (`partial` field). |
-| `src/speech/vosk_ffi.rs` | Dynamic FFI includes `vosk_recognizer_set_max_alternatives` in practice? **Check:** not currently wrapped. Need to add. |
+| `src/speech/audio.rs` + `backend_sherpa.rs` | sherpa streaming worker over shared capture; emits live `Hypothesis` and single-candidate `ResultCandidates` (no n-best API) on endpoint/stop. |
+| `src/speech/sherpa_ffi.rs` | Dynamic sherpa-onnx C API loader (verified against v2.0.3 exports). |
 | `src/app/browser/replay.rs` | Debug replay supports `osk.dictation` events (`text`, `hypothesis`, `error`, `started`, `stopped`) for injecting speech events. |
 
 **Key behavioral constraint today:** “final results commit only” means `Result` is inserted immediately. The new design replaces that with candidate presentation.
@@ -96,17 +96,9 @@ Option B: keep `Result(String)` as “committed text” only when user confirms 
 
 Also consider `SpeechEvent::NoSpeech` or represent via empty candidates + state — but explicit is clearer.
 
-### Vosk backend (`src/speech/backend.rs`, `vosk_ffi.rs`)
+### Sherpa backend (`src/speech/backend_sherpa.rs`, `sherpa_ffi.rs`)
 
-- Add `vosk_recognizer_set_max_alternatives(recognizer, max: c_int)`. Wrap in `VoskApi`.
-- Call with a small `N` (e.g. `3..=5`) when entering recognition for the candidate layer. **Recommendation:** `max_alternatives = 3` for one-shot dictation sessions so we get n-best alternatives when available.
-- Parse Vosk JSON:
-  - If result contains `alternatives` array: map each to `SpeechCandidate { text, confidence: Some(conf) }` (as provided). Sort defensively by `confidence` descending when values are present and comparable; if missing, preserve engine order.
-  - If result contains only `text` (MBR/default path, or N-best disabled): emit a single-candidate list `[{text, confidence: None}]`.
-  - Partial: continue emitting `Hypothesis` from `partial` field as today (not a candidate list).
-- Handle empty `text` / whitespace: treat as no candidates / no speech signal.
-
-**Confidence caveat (must document in UI copy/logs):** Vosk n-best scores are not guaranteed normalized probabilities; ordering is best-effort ranking.
+Sherpa exposes 1-best only — there is no `max_alternatives` equivalent. Finalized output is a one-item `ResultCandidates` list (explicit commit still required); partials stream as `Hypothesis`. No confidence values; the UI shows rank only. (Historical: the Vosk backend parsed `alternatives[]`/MBR JSON; removed 2026-12-09.)
 
 ### OSK UI state (`src/ui/osk/mod.rs`)
 

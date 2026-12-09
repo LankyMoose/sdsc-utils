@@ -50,10 +50,10 @@ the file/token index, then the owning contract.
 | [browser-youtube-snap-clip.md](work/browser-youtube-snap-clip.md) | Open, fix decided: YouTube root-scroller clip drops all snap targets; CDP probe plan. |
 | [browser-security-phase3.md](work/browser-security-phase3.md) | Deferred: cosmetic filtering, list updates, decision UI, safe browsing. |
 | [hot-enumeration-freeze.md](work/hot-enumeration-freeze.md) | Mitigated/latent: second-pad discovery while input is hot. |
-| [speech-dlc.md](work/speech-dlc.md) | Largely landed on `browser/osk-stt` (service, dynamic loader, DLC install, Settings wiring); engine-choice parts superseded by onnx-pivot. |
+| [speech-dlc.md](work/speech-dlc.md) | Superseded by onnx-pivot (Vosk removed 2026-12-09); DLC history only. |
 | [osk-stt-candidates.md](work/osk-stt-candidates.md) | Implemented (needs real-mic QA): one-shot STT candidate layer, no auto-commit. |
-| [speech-mic-normalization.md](work/speech-mic-normalization.md) | Implemented (needs real-mic QA): dominant-channel selection + gain/AGC before Vosk. |
-| [onnx-pivot.md](work/onnx-pivot.md) | Proposed: sherpa-onnx STT alternative + ONNX predictive text, shared ORT loader/DLC. |
+| [speech-mic-normalization.md](work/speech-mic-normalization.md) | Implemented (needs real-mic QA): dominant-channel selection + gain/AGC in `audio.rs`. |
+| [onnx-pivot.md](work/onnx-pivot.md) | In progress: sherpa-only STT, ESDB predict lexicon, DLC re-add pending. |
 | [ui-refresh.md](work/ui-refresh.md) | In progress: remaining popup/Settings/toast restyle phases. |
 
 ## Conventions
