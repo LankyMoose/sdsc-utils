@@ -4,22 +4,15 @@
 //! primitive. Backends emit [`SpeechEvent`]s on a stream; the app maps them
 //! into iced messages without blocking the UI.
 //!
-//! Real STT is provided by a dynamically-loaded engine DLC (Vosk by default;
-//! `backend_sherpa` scaffold selectable via `SDSC_STT_BACKEND=sherpa` in
-//! debug/test builds). Debug builds support mock injection via
+//! Real STT is a dynamically-loaded sherpa-onnx DLC (see
+//! `notes/work/onnx-pivot.md`). Debug builds support mock injection via
 //! `SDSC_MOCK_STT_*` env vars and replay `osk.dictation`.
 
-#[cfg(any(debug_assertions, test))]
+mod audio;
 mod backend_sherpa;
-mod backend_vosk;
 pub mod install;
-pub mod model;
-pub mod runtime;
-#[cfg(any(debug_assertions, test))]
 mod sherpa_ffi;
-#[cfg(any(debug_assertions, test))]
 pub mod sherpa_paths;
-mod vosk_ffi;
 
 #[cfg(debug_assertions)]
 use iced::futures::StreamExt;
@@ -92,84 +85,17 @@ pub fn start() -> (SpeechHandle, SpeechStream) {
 }
 
 fn start_real() -> (SpeechHandle, SpeechStream) {
-    #[cfg(any(debug_assertions, test))]
-    if use_sherpa() {
-        return start_sherpa_real();
-    }
-    start_vosk_real()
-}
-
-/// Sherpa selector. Debug/test builds honor `SDSC_STT_BACKEND=sherpa`;
-/// release builds always use Vosk.
-#[cfg(any(debug_assertions, test))]
-fn use_sherpa() -> bool {
-    matches!(
-        std::env::var("SDSC_STT_BACKEND").as_deref(),
-        Ok(v) if v.trim().eq_ignore_ascii_case("sherpa")
-    )
-}
-
-fn start_vosk_real() -> (SpeechHandle, SpeechStream) {
-    let runtime = match runtime::runtime_status() {
-        runtime::RuntimeStatus::Ready(dir) => dir,
-        runtime::RuntimeStatus::NotInstalled => {
-            crate::platform::app_log::warn("speech: start failed: runtime not installed");
-            return start_unavailable(
-                "Speech runtime is not installed. Install the speech engine in Settings.",
-            );
-        }
-        runtime::RuntimeStatus::Invalid(dir) => {
-            crate::platform::app_log::warn(format!(
-                "speech: start failed: runtime invalid at {}",
-                dir.display()
-            ));
-            return start_unavailable(&format!("Speech runtime is invalid: {}", dir.display()));
-        }
-    };
-    let model = match model::model_status() {
-        model::ModelStatus::Ready(dir) => dir,
-        model::ModelStatus::NotInstalled => {
-            crate::platform::app_log::warn("speech: start failed: model not installed");
-            return start_unavailable(
-                "Speech model is not installed. Install a speech model in Settings.",
-            );
-        }
-        model::ModelStatus::Invalid(dir) => {
-            crate::platform::app_log::warn(format!(
-                "speech: start failed: model invalid at {}",
-                dir.display()
-            ));
-            return start_unavailable(&format!("Speech model is invalid: {}", dir.display()));
-        }
-        model::ModelStatus::NotFound(dir) => {
-            crate::platform::app_log::warn(format!(
-                "speech: start failed: model not found at {}",
-                dir.display()
-            ));
-            return start_unavailable(&format!("Speech model not found: {}", dir.display()));
-        }
-    };
-    crate::platform::app_log::info(format!(
-        "speech: starting vosk runtime={} model={}",
-        runtime.display(),
-        model.display()
-    ));
-    backend_vosk::start_vosk(runtime, model)
-}
-
-#[cfg(any(debug_assertions, test))]
-fn start_sherpa_real() -> (SpeechHandle, SpeechStream) {
     let runtime = match sherpa_paths::resolve_runtime_dir() {
         Ok(dir) => dir,
         Err(err) => {
-            crate::platform::app_log::warn(format!("speech: sherpa start failed: {err}"));
+            crate::platform::app_log::warn(format!("speech: start failed: {err}"));
             return start_unavailable(&err);
         }
     };
     let model = match sherpa_paths::resolve_model_files() {
         Ok(files) => files,
         Err(err) => {
-            crate::platform::app_log::warn(format!("speech: sherpa start failed: {err}"));
+            crate::platform::app_log::warn(format!("speech: start failed: {err}"));
             return start_unavailable(&err);
         }
     };
@@ -258,50 +184,10 @@ fn mock_candidates_from_env() -> Vec<SpeechCandidate> {
         .unwrap_or_default()
 }
 
-/// Parse a Vosk final result JSON value into ranked candidates.
-/// Supports `{"alternatives":[...]}` and MBR `{"text":"..."}` shapes.
-pub(crate) fn parse_result_candidates(v: &serde_json::Value) -> Vec<SpeechCandidate> {
-    if let Some(alts) = v.get("alternatives") {
-        let mut candidates = parse_candidates_json(alts);
-        // Vosk n-best order is usually best-first, but sort defensively when
-        // confidence is present.
-        if candidates.iter().any(|c| c.confidence.is_some()) {
-            candidates.sort_by(|a, b| {
-                b.confidence
-                    .partial_cmp(&a.confidence)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-        }
-        return candidates;
-    }
-    // MBR / plain text result
-    let text = v
-        .get("text")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if text.is_empty() {
-        return Vec::new();
-    }
-    // If words carry confidences, compute a rough average for display/debug.
-    let confidence = average_word_confidence(v);
-    vec![SpeechCandidate { text, confidence }]
-}
-
-fn average_word_confidence(v: &serde_json::Value) -> Option<f64> {
-    let result = v.get("result")?.as_array()?;
-    let mut sum = 0.0f64;
-    let mut count = 0usize;
-    for word in result {
-        if let Some(conf) = word.get("conf").and_then(|v| v.as_f64()) {
-            sum += conf;
-            count += 1;
-        }
-    }
-    (count > 0).then_some(sum / count as f64)
-}
-
+/// Parse replay/mock candidate JSON: either an array of candidate objects or
+/// strings, or an object holding an `alternatives`/`candidates` array.
+/// Debug/test-only: only the replay and mock paths feed JSON candidates.
+#[cfg(any(debug_assertions, test))]
 pub(crate) fn parse_candidates_json(v: &serde_json::Value) -> Vec<SpeechCandidate> {
     let arr = match v {
         serde_json::Value::Array(arr) => arr.as_slice(),
@@ -361,25 +247,6 @@ async fn async_std_like_sleep(ms: u64) {
     let _ = rx.await;
 }
 
-#[allow(dead_code)]
-/// Preload the currently configured Vosk model in the background so the first
-/// dictation session doesn't pay the full model-load cost.
-pub fn prewarm_current_model() {
-    let runtime = match runtime::runtime_status() {
-        runtime::RuntimeStatus::Ready(dir) => dir,
-        _ => return,
-    };
-    let model = match model::model_status() {
-        model::ModelStatus::Ready(dir) => dir,
-        _ => return,
-    };
-    backend_vosk::prewarm_model(runtime, model);
-}
-
-pub fn clear_model_cache() {
-    backend_vosk::clear_model_cache();
-}
-
 pub(crate) fn start_unavailable(reason: &str) -> (SpeechHandle, SpeechStream) {
     let reason = reason.to_string();
     let stream = stream::channel(4, async move |mut output| {
@@ -392,39 +259,6 @@ pub(crate) fn start_unavailable(reason: &str) -> (SpeechHandle, SpeechStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_alternatives_ranked() {
-        let v = serde_json::json!({
-            "alternatives": [
-                {"text": "hello world", "confidence": 0.9},
-                {"text": "hello word", "confidence": 0.4},
-                {"text": "hello ward", "confidence": 0.6}
-            ]
-        });
-        let c = parse_result_candidates(&v);
-        assert_eq!(c.len(), 3);
-        assert_eq!(c[0].text, "hello world");
-        assert_eq!(c[1].text, "hello ward");
-        assert_eq!(c[2].text, "hello word");
-    }
-
-    #[test]
-    fn parse_mbr_text_result() {
-        let v = serde_json::json!({"text": "hello world", "result": [{"conf": 0.8, "word":"hello"}, {"conf": 1.0, "word":"world"}]});
-        let c = parse_result_candidates(&v);
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].text, "hello world");
-        assert!((c[0].confidence.unwrap() - 0.9).abs() < 0.001);
-    }
-
-    #[test]
-    fn parse_empty_or_noise() {
-        assert!(parse_result_candidates(&serde_json::json!({"text": ""})).is_empty());
-        assert!(parse_result_candidates(&serde_json::json!({"text": "   "})).is_empty());
-        assert!(parse_result_candidates(&serde_json::json!({"alternatives": []})).is_empty());
-        assert!(parse_result_candidates(&serde_json::json!({"partial": "hi"})).is_empty());
-    }
 
     #[test]
     fn parse_candidates_json_shapes() {

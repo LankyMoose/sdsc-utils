@@ -11,7 +11,7 @@
 //! `AudioNormState`; only the final resample step (device rate to 16 kHz
 //! float32) is sherpa-specific.
 
-use crate::speech::backend_vosk;
+use crate::speech::audio;
 use crate::speech::sherpa_ffi::{SherpaApi, SherpaOnnxOnlineRecognizerConfig};
 use crate::speech::sherpa_paths::SherpaModelFiles;
 use crate::speech::{SpeechCandidate, SpeechEvent, SpeechHandle, SpeechStream};
@@ -164,13 +164,14 @@ fn run(
     let capture_buf: Arc<Mutex<Vec<i16>>> = Arc::new(Mutex::new(Vec::new()));
     let audio_queue: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
 
-    let norm = Arc::new(Mutex::new(backend_vosk::AudioNormState::new(
+    let norm = Arc::new(Mutex::new(audio::AudioNormState::new(
         channels,
         device_rate,
         config.sample_format(),
-        backend_vosk::channel_mode_from_env(),
-        backend_vosk::max_gain_from_env(),
+        audio::channel_mode_from_env(),
+        audio::max_gain_from_env(),
     )));
+    audio::log_norm_start(&norm);
 
     let err_tx = event_tx.clone();
     let err_fn = move |err| {
@@ -226,7 +227,7 @@ fn run(
             if *last != text {
                 crate::platform::app_log::info(format!(
                     "speech: sherpa partial: {}",
-                    truncate_for_log(&text, 120)
+                    audio::truncate_for_log(&text, 120)
                 ));
                 *last = text.clone();
                 let _ = event_tx.unbounded_send(SpeechEvent::Hypothesis(text));
@@ -262,7 +263,7 @@ fn run(
 
     drop(cpal_stream);
 
-    backend_vosk::save_capture_wav(&capture_buf, device_rate);
+    audio::save_capture_wav(&capture_buf, device_rate);
 
     if !emitted_final.load(Ordering::SeqCst) {
         unsafe {
@@ -349,7 +350,7 @@ fn build_input_stream(
     config: &cpal::SupportedStreamConfig,
     queue: Arc<Mutex<Vec<f32>>>,
     level_bits: Arc<AtomicU32>,
-    norm: Arc<Mutex<backend_vosk::AudioNormState>>,
+    norm: Arc<Mutex<audio::AudioNormState>>,
     capture_buf: Arc<Mutex<Vec<i16>>>,
     device_rate: u32,
     err_fn: impl FnMut(cpal::StreamError) + Send + 'static,
@@ -371,7 +372,7 @@ fn build_input_stream(
 
     let mk_feed = |queue: Arc<Mutex<Vec<f32>>>,
                    level_bits: Arc<AtomicU32>,
-                   norm: Arc<Mutex<backend_vosk::AudioNormState>>,
+                   norm: Arc<Mutex<audio::AudioNormState>>,
                    capture_buf: Arc<Mutex<Vec<i16>>>| {
         move |data: &[i16], _: &_| {
             feed_sherpa(&norm, &queue, &level_bits, &capture_buf, data, device_rate)
@@ -429,7 +430,7 @@ fn build_input_stream(
 
 #[allow(clippy::too_many_arguments)]
 fn feed_sherpa(
-    norm: &Arc<Mutex<backend_vosk::AudioNormState>>,
+    norm: &Arc<Mutex<audio::AudioNormState>>,
     queue: &Arc<Mutex<Vec<f32>>>,
     level_bits: &Arc<AtomicU32>,
     capture_buf: &Arc<Mutex<Vec<i16>>>,
@@ -487,17 +488,6 @@ fn resample_i16_to_f32_16k(input: &[i16], src_rate: u32) -> Vec<f32> {
         out.push((a as f32 + (b as f32 - a as f32) * frac) / 32768.0);
     }
     out
-}
-
-fn truncate_for_log(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        return s.to_string();
-    }
-    let mut end = max;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...", &s[..end])
 }
 
 #[cfg(test)]
