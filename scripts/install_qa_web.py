@@ -169,6 +169,58 @@ def appdata_for(name: str) -> Path:
     return APPDATA_ROOT / name
 
 
+def make_session_id(flavor: str) -> str:
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    safe = "".join(ch if ch.isalnum() or ch in "-._" else "-" for ch in flavor).strip("-") or "run"
+    return f"{stamp}-{safe}"
+
+
+def seed_session_appdata(base: Path, session: Path) -> None:
+    """Copy carry-over state into a fresh per-session appdata.
+
+    Keeps prefs/engine pointers so the launched app behaves like the normal QA
+    flavor, but leaves logs/traces/shots behind so each session is inspectable.
+    """
+    src = base / "sdsc-utils"
+    dst = session / "sdsc-utils"
+    if not src.is_dir():
+        dst.mkdir(parents=True, exist_ok=True)
+        return
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in (
+        "prefs.json",
+        "controllers.json",
+        "analytics.json",
+        "steam_library.json",
+        "cef-engine.current",
+    ):
+        s = src / name
+        if s.is_file():
+            try:
+                shutil.copy2(s, dst / name)
+            except OSError:
+                pass
+    # Large payloads (Vosk models/runtime, CEF engine) live under lib/ or are
+    # referenced by pointers. Link them into the session so the app sees the
+    # same installed add-ons without copying gigabytes.
+    for name in ("lib", "cef-engine"):
+        s = src / name
+        d = dst / name
+        if not s.exists() or d.exists():
+            continue
+        try:
+            if os.name == "nt" and s.is_dir():
+                subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(d), str(s)],
+                    capture_output=True,
+                    check=False,
+                )
+            else:
+                d.symlink_to(s, target_is_directory=s.is_dir())
+        except OSError:
+            pass
+
+
 def engine_appdata_present(appdata: Path) -> bool:
     """Mirror the app resolver: pointer target first, legacy `cef-engine`."""
     root = appdata / "sdsc-utils"
@@ -210,6 +262,10 @@ class Console:
         self.last_automated = False
         self.offscreen: qa_offscreen.OffscreenWatch | None = None
         self.last_offscreen_ok: bool | None = None
+        self.running_session_id: str | None = None
+        self.running_session_data_dir: str | None = None
+        self.last_session_id: str | None = None
+        self.last_session_data_dir: str | None = None
         (
             self.manifest,
             self.engine_preinstalled,
@@ -340,6 +396,7 @@ class Console:
         }
 
     def api_state(self):
+        ended_session = None
         with self.lock:
             self.refresh_installed()
             running = False
@@ -349,9 +406,12 @@ class Console:
                     running = True
                     pid = self.proc.pid
                 else:
+                    ended_session = self.running_session_id
                     self.proc = None
                     self.running_flavor = None
                     self.running_pid = None
+                    self.running_session_id = None
+                    self.running_session_data_dir = None
             rev, dirty = git_rev()
             cef = find_cef_dir()
             return {
@@ -371,6 +431,10 @@ class Console:
                 "last_controller_input": self.last_controller_input,
                 "last_automated": self.last_automated,
                 "last_offscreen_ok": self.last_offscreen_ok,
+                "running_session_id": self.running_session_id,
+                "running_session_data_dir": self.running_session_data_dir,
+                "last_session_id": self.last_session_id,
+                "last_session_data_dir": self.last_session_data_dir,
                 "preparing": self.preparing,
                 "prepare_step": self.prepare_step,
                 "prepare_error": self.prepare_error,
@@ -719,6 +783,8 @@ class Console:
             self.proc = None
             self.running_flavor = None
             self.running_pid = None
+            self.running_session_id = None
+            self.running_session_data_dir = None
             watcher = self.offscreen
             self.offscreen = None
         if watcher is not None:
@@ -738,7 +804,8 @@ class Console:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-            self.log("launch: stopped")
+            sid = self.last_session_id or "?"
+            self.log(f"session ended: {sid} (stopped)")
         return self.api_state()
 
     def launch(
@@ -771,13 +838,16 @@ class Console:
                 )
             exe = Path(entry["exe"])
             cwd = Path(entry["path"])
-            appdata = Path(entry["appdata"])
+            base_appdata = Path(entry["appdata"])
         else:
             exe = exe_for(flavor)
             cwd = REPO
-            appdata = appdata_for(flavor)
+            base_appdata = appdata_for(flavor)
             if not exe.is_file():
                 raise RuntimeError(f"{flavor} exe missing: {exe}")
+        session_id = make_session_id(flavor)
+        appdata = APPDATA_ROOT / "sessions" / session_id
+        seed_session_appdata(base_appdata, appdata)
         appdata.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         env["APPDATA"] = str(appdata)
@@ -815,13 +885,19 @@ class Console:
             self.last_controller_input = controller_input
             self.last_automated = automated
             self.last_offscreen_ok = None
+            self.running_session_id = session_id
+            self.running_session_data_dir = str(appdata / "sdsc-utils")
+            self.last_session_id = session_id
+            self.last_session_data_dir = str(appdata / "sdsc-utils")
             self.offscreen = (
                 qa_offscreen.watch(self.proc.pid) if automated else None
             )
+        self.log(f"session started: {session_id} (flavor={flavor} pid={self.proc.pid})")
+        self.log(f"session data: {appdata / 'sdsc-utils'}")
         self.log(
-            f"launch: {flavor} pid={self.proc.pid} "
+            f"launch: {flavor} pid={self.proc.pid} session={session_id} "
             f"input={'on' if controller_input else 'off'} "
-            f"display={'offscreen' if automated else 'primary'} data={appdata}"
+            f"display={'offscreen' if automated else 'primary'}"
         )
         return self.api_state()
 
@@ -974,6 +1050,10 @@ PAGE = """<!doctype html>
 <body><main>
   <h1>SDSC Utils <span class="muted">app lab</span></h1>
   <div class="sub" id="status">loading…</div>
+  <div class="row" style="margin:6px 0 10px 0;gap:8px;align-items:center">
+    <code id="session" style="font-size:13px;color:var(--fg);background:#0b1320;padding:4px 8px;border-radius:8px;border:1px solid #263041">session: —</code>
+    <span class="muted" id="session-dir" style="display:none"></span>
+  </div>
 
   <section class="card">
     <h2>Version &amp; manifest</h2>
@@ -1048,6 +1128,8 @@ function render(){
   if (S.preparing) status += `working: ${S.prepare_step || 'starting'}`;
   else if (S.running) status += `running ${S.running_flavor}`;
   else status += 'not running';
+  const sid = S.running_session_id || S.last_session_id || '';
+  if (sid) status += ` · session ${sid}`;
   if (S.last_offscreen_ok === true) status += ' · offscreen OK';
   else if (S.last_offscreen_ok === false) status += ' · OFFSCREEN FAIL';
   $('status').textContent = status;
@@ -1066,9 +1148,13 @@ function render(){
   $('go').disabled = !!S.preparing;
   $('go').textContent = S.preparing ? 'Working…' : 'Build & launch';
   $('relaunch').disabled = !!S.preparing || !S.last_flavor;
+  const sdir = S.running_session_data_dir || S.last_session_data_dir || '';
   $('run').textContent = S.running
-    ? `running ${S.running_flavor} pid ${S.running_pid}`
-    : (S.last_flavor ? `last: ${S.last_flavor}` : 'not launched yet');
+    ? `running ${S.running_flavor} pid ${S.running_pid}${sid ? ` · session ${sid}` : ''}`
+    : (S.last_flavor ? `last: ${S.last_flavor}${sid ? ` · session ${sid}` : ''}` : 'not launched yet');
+  $('session').textContent = sid ? `session: ${sid}` : 'session: —';
+  $('session-dir').textContent = sdir ? `data: ${sdir}` : '';
+  $('session-dir').style.display = sdir ? '' : 'none';
   const err = S.prepare_error || S.build_error || '';
   $('error').textContent = err ? `error: ${err}` : '';
   $('error').style.display = err ? '' : 'none';
