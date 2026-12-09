@@ -15,13 +15,16 @@ mod backend_vosk;
 pub mod install;
 pub mod model;
 pub mod runtime;
+#[cfg(any(debug_assertions, test))]
+mod sherpa_ffi;
+#[cfg(any(debug_assertions, test))]
+pub mod sherpa_paths;
 mod vosk_ffi;
 
 #[cfg(debug_assertions)]
 use iced::futures::StreamExt;
 use iced::futures::{SinkExt, Stream};
 use iced::stream;
-use std::path::PathBuf;
 use std::pin::Pin;
 
 /// One candidate transcript from STT.
@@ -89,6 +92,24 @@ pub fn start() -> (SpeechHandle, SpeechStream) {
 }
 
 fn start_real() -> (SpeechHandle, SpeechStream) {
+    #[cfg(any(debug_assertions, test))]
+    if use_sherpa() {
+        return start_sherpa_real();
+    }
+    start_vosk_real()
+}
+
+/// Sherpa selector. Debug/test builds honor `SDSC_STT_BACKEND=sherpa`;
+/// release builds always use Vosk.
+#[cfg(any(debug_assertions, test))]
+fn use_sherpa() -> bool {
+    matches!(
+        std::env::var("SDSC_STT_BACKEND").as_deref(),
+        Ok(v) if v.trim().eq_ignore_ascii_case("sherpa")
+    )
+}
+
+fn start_vosk_real() -> (SpeechHandle, SpeechStream) {
     let runtime = match runtime::runtime_status() {
         runtime::RuntimeStatus::Ready(dir) => dir,
         runtime::RuntimeStatus::NotInstalled => {
@@ -129,39 +150,35 @@ fn start_real() -> (SpeechHandle, SpeechStream) {
         }
     };
     crate::platform::app_log::info(format!(
-        "speech: starting {} runtime={} model={}",
-        backend_name(),
+        "speech: starting vosk runtime={} model={}",
         runtime.display(),
         model.display()
     ));
-    start_backend(runtime, model)
-}
-
-/// Backend name for logging. Kept as a plain string (not an enum) so release
-/// builds have no debug-only variants to gate.
-fn backend_name() -> &'static str {
-    #[cfg(any(debug_assertions, test))]
-    if matches!(
-        std::env::var("SDSC_STT_BACKEND").as_deref(),
-        Ok(v) if v.trim().eq_ignore_ascii_case("sherpa")
-    ) {
-        return "sherpa";
-    }
-    "vosk"
-}
-
-/// STT engine dispatch. Vosk is the default in all profiles; sherpa is a
-/// single-candidate scaffold (no n-best API) selectable in debug/test builds
-/// via `SDSC_STT_BACKEND=sherpa`. Release builds always use Vosk.
-fn start_backend(runtime: PathBuf, model: PathBuf) -> (SpeechHandle, SpeechStream) {
-    #[cfg(any(debug_assertions, test))]
-    if matches!(
-        std::env::var("SDSC_STT_BACKEND").as_deref(),
-        Ok(v) if v.trim().eq_ignore_ascii_case("sherpa")
-    ) {
-        return backend_sherpa::start_sherpa(runtime, model);
-    }
     backend_vosk::start_vosk(runtime, model)
+}
+
+#[cfg(any(debug_assertions, test))]
+fn start_sherpa_real() -> (SpeechHandle, SpeechStream) {
+    let runtime = match sherpa_paths::resolve_runtime_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            crate::platform::app_log::warn(format!("speech: sherpa start failed: {err}"));
+            return start_unavailable(&err);
+        }
+    };
+    let model = match sherpa_paths::resolve_model_files() {
+        Ok(files) => files,
+        Err(err) => {
+            crate::platform::app_log::warn(format!("speech: sherpa start failed: {err}"));
+            return start_unavailable(&err);
+        }
+    };
+    crate::platform::app_log::info(format!(
+        "speech: starting sherpa runtime={} model={}",
+        runtime.display(),
+        model.dir.display()
+    ));
+    backend_sherpa::start_sherpa(runtime, model)
 }
 
 #[cfg(debug_assertions)]

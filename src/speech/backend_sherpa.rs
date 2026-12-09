@@ -1,21 +1,561 @@
-//! Sherpa-onnx STT backend scaffold (single-candidate mode).
+//! Sherpa-onnx streaming STT backend (single-candidate mode).
 //!
-//! Sherpa exposes 1-best results only (no n-best API), so finalized output
-//! maps to a one-item [`crate::speech::SpeechCandidate`] list through the
-//! existing explicit-commit layer. Ranked alternatives stay Vosk-only until
-//! the benchmark decides (see `notes/work/onnx-pivot.md`).
+//! Runs on a dedicated worker thread: loads the sherpa runtime/model, opens
+//! the default input device via cpal, and feeds resampled float32 audio to an
+//! online transducer recognizer. Sherpa exposes 1-best results only (no n-best
+//! API), so finalized output maps to a one-item `ResultCandidates` list through
+//! the existing explicit-commit layer. Ranked alternatives stay Vosk-only
+//! until the benchmark decides (see `notes/work/onnx-pivot.md`).
 //!
-//! The real worker (dynamic `sherpa-onnx-c-api.dll` loading, float32/16 kHz
-//! audio path, built-in endpoint polling) lands in a follow-up slice; this
-//! scaffold only wires the `SDSC_STT_BACKEND=sherpa` selector so the seam
-//! compiles and degrades with an actionable error in all profiles.
+//! Capture/normalization/metering reuse `backend_vosk`'s engine-agnostic
+//! `AudioNormState`; only the final resample step (device rate to 16 kHz
+//! float32) is sherpa-specific.
 
-use crate::speech::{SpeechHandle, SpeechStream};
+use crate::speech::backend_vosk;
+use crate::speech::sherpa_ffi::{SherpaApi, SherpaOnnxOnlineRecognizerConfig};
+use crate::speech::sherpa_paths::SherpaModelFiles;
+use crate::speech::{SpeechCandidate, SpeechEvent, SpeechHandle, SpeechStream};
+use iced::futures::{SinkExt, StreamExt};
+use iced::stream;
+use std::ffi::{CString, c_int};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
-pub fn start_sherpa(_runtime_dir: PathBuf, _model_dir: PathBuf) -> (SpeechHandle, SpeechStream) {
-    crate::platform::app_log::warn("speech: sherpa backend not yet implemented");
-    crate::speech::start_unavailable(
-        "Sherpa speech backend is not implemented yet. Unset SDSC_STT_BACKEND to use Vosk.",
-    )
+/// Sample rate the bundled transducer models expect.
+const MODEL_SAMPLE_RATE: u32 = 16_000;
+/// Feature dimension the bundled transducer models expect.
+const MODEL_FEATURE_DIM: i32 = 80;
+/// ONNX Runtime threads for the recognizer (spike default; tune in benchmark).
+const NUM_THREADS: i32 = 2;
+
+pub fn start_sherpa(runtime_dir: PathBuf, model: SherpaModelFiles) -> (SpeechHandle, SpeechStream) {
+    use iced::futures::channel::mpsc as iced_mpsc;
+
+    let (event_tx, mut event_rx) = iced_mpsc::unbounded::<SpeechEvent>();
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop_flag);
+
+    let worker = std::thread::Builder::new()
+        .name("sdsc-osk-sherpa".into())
+        .spawn(move || {
+            if let Err(err) = run(event_tx.clone(), thread_stop, runtime_dir, model) {
+                crate::platform::app_log::warn(format!("speech: sherpa worker error: {err}"));
+                let _ = event_tx.unbounded_send(SpeechEvent::Error(err));
+            }
+            let _ = event_tx.unbounded_send(SpeechEvent::Stopped);
+        });
+
+    let stop_flag_for_handle = Arc::clone(&stop_flag);
+    let handle = SpeechHandle {
+        stop: Some(Box::new(move || {
+            stop_flag_for_handle.store(true, Ordering::SeqCst);
+        })),
+    };
+
+    let stream = stream::channel(32, async move |mut output| {
+        while let Some(event) = event_rx.next().await {
+            let terminal = matches!(event, SpeechEvent::Stopped);
+            let _ = output.send(event).await;
+            if terminal {
+                break;
+            }
+        }
+        stop_flag.store(true, Ordering::SeqCst);
+        drop(worker);
+    });
+
+    (handle, Box::pin(stream))
+}
+
+fn run(
+    event_tx: iced::futures::channel::mpsc::UnboundedSender<SpeechEvent>,
+    stop: Arc<AtomicBool>,
+    runtime_dir: PathBuf,
+    model: SherpaModelFiles,
+) -> Result<(), String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    let _ = event_tx.unbounded_send(SpeechEvent::Loading(
+        "Loading Sherpa speech model...".to_string(),
+    ));
+    crate::platform::app_log::info(format!(
+        "speech: sherpa loading runtime={} model={}",
+        runtime_dir.display(),
+        model.dir.display()
+    ));
+    let api = SherpaApi::load(&runtime_dir)?;
+    crate::platform::app_log::info(format!(
+        "speech: sherpa c-api version {}",
+        api.version_str()
+    ));
+
+    // CString storage must outlive recognizer_create; the recognizer copies
+    // what it needs during creation.
+    let c_encoder = path_cstring(&model.encoder)?;
+    let c_decoder = path_cstring(&model.decoder)?;
+    let c_joiner = path_cstring(&model.joiner)?;
+    let c_tokens = path_cstring(&model.tokens)?;
+    let c_provider = CString::new("cpu").map_err(|e| e.to_string())?;
+    let c_decoding = CString::new("greedy_search").map_err(|e| e.to_string())?;
+    let _keepalive = [
+        &c_encoder,
+        &c_decoder,
+        &c_joiner,
+        &c_tokens,
+        &c_provider,
+        &c_decoding,
+    ];
+
+    let mut config: SherpaOnnxOnlineRecognizerConfig = unsafe { std::mem::zeroed() };
+    config.feat_config.sample_rate = MODEL_SAMPLE_RATE as c_int;
+    config.feat_config.feature_dim = MODEL_FEATURE_DIM;
+    config.model_config.transducer.encoder = c_encoder.as_ptr();
+    config.model_config.transducer.decoder = c_decoder.as_ptr();
+    config.model_config.transducer.joiner = c_joiner.as_ptr();
+    config.model_config.tokens = c_tokens.as_ptr();
+    config.model_config.num_threads = NUM_THREADS;
+    config.model_config.provider = c_provider.as_ptr();
+    config.decoding_method = c_decoding.as_ptr();
+    config.max_active_paths = 4;
+    config.enable_endpoint = 1;
+    // Spike defaults for dictation; tune against Vosk candidate timing.
+    config.rule1_min_trailing_silence = 2.0;
+    config.rule2_min_trailing_silence = 1.0;
+    config.rule3_min_utterance_length = 20.0;
+
+    let recognizer = unsafe { api.recognizer_create(&config) };
+    if recognizer.is_null() {
+        return Err("failed to create Sherpa online recognizer".to_string());
+    }
+    let stream = unsafe { api.stream_create(recognizer) };
+    if stream.is_null() {
+        unsafe { api.recognizer_destroy(recognizer) };
+        return Err("failed to create Sherpa online stream".to_string());
+    }
+    let _session = SherpaSession {
+        api: api.clone(),
+        recognizer,
+        stream,
+    };
+
+    let host = cpal::default_host();
+    let device = host
+        .default_input_device()
+        .ok_or_else(|| "no default input device found".to_string())?;
+    let device_name = device.name().unwrap_or_else(|_| "<unknown>".to_string());
+    let config = device
+        .default_input_config()
+        .map_err(|e| format!("default input config failed: {e}"))?;
+    let device_rate = config.sample_rate().0;
+    let channels = config.channels();
+    crate::platform::app_log::info(format!(
+        "speech: sherpa input device='{}' rate={} channels={} format={:?} (resampled to {})",
+        device_name,
+        device_rate,
+        channels,
+        config.sample_format(),
+        MODEL_SAMPLE_RATE,
+    ));
+
+    let level_bits = Arc::new(AtomicU32::new(0f32.to_bits()));
+    let last_hypothesis = Arc::new(Mutex::new(String::new()));
+    let emitted_final = Arc::new(AtomicBool::new(false));
+    let capture_buf: Arc<Mutex<Vec<i16>>> = Arc::new(Mutex::new(Vec::new()));
+    let audio_queue: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let norm = Arc::new(Mutex::new(backend_vosk::AudioNormState::new(
+        channels,
+        device_rate,
+        config.sample_format(),
+        backend_vosk::channel_mode_from_env(),
+        backend_vosk::max_gain_from_env(),
+    )));
+
+    let err_tx = event_tx.clone();
+    let err_fn = move |err| {
+        let _ = err_tx.unbounded_send(SpeechEvent::Error(format!("audio stream error: {err}")));
+    };
+
+    let cpal_stream = build_input_stream(
+        &device,
+        &config,
+        Arc::clone(&audio_queue),
+        Arc::clone(&level_bits),
+        Arc::clone(&norm),
+        Arc::clone(&capture_buf),
+        device_rate,
+        err_fn,
+    )?;
+
+    cpal_stream
+        .play()
+        .map_err(|e| format!("failed to start input stream: {e}"))?;
+    crate::platform::app_log::info("speech: sherpa capture started");
+    let _ = event_tx.unbounded_send(SpeechEvent::Started);
+
+    let mut last_level_emit = std::time::Instant::now();
+    while !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+
+        let chunk: Vec<f32> = match audio_queue.lock() {
+            Ok(mut q) => std::mem::take(&mut *q),
+            Err(_) => Vec::new(),
+        };
+        if !chunk.is_empty() {
+            unsafe {
+                api.stream_accept_waveform(
+                    stream,
+                    MODEL_SAMPLE_RATE as c_int,
+                    chunk.as_ptr(),
+                    chunk.len() as c_int,
+                );
+            }
+        }
+        unsafe {
+            api.stream_decode(recognizer, stream);
+            while api.stream_is_ready(recognizer, stream) != 0 {
+                api.stream_decode(recognizer, stream);
+            }
+        }
+
+        let text = read_result_text(&api, recognizer, stream);
+        if !text.trim().is_empty() {
+            let mut last = last_hypothesis.lock().unwrap_or_else(|e| e.into_inner());
+            if *last != text {
+                crate::platform::app_log::info(format!(
+                    "speech: sherpa partial: {}",
+                    truncate_for_log(&text, 120)
+                ));
+                *last = text.clone();
+                let _ = event_tx.unbounded_send(SpeechEvent::Hypothesis(text));
+            }
+        }
+
+        if unsafe { api.stream_is_endpoint(recognizer, stream) } != 0 {
+            let final_text = read_result_text(&api, recognizer, stream);
+            if !final_text.trim().is_empty() {
+                emitted_final.store(true, Ordering::SeqCst);
+                if let Ok(mut last) = last_hypothesis.lock() {
+                    last.clear();
+                }
+                let _ =
+                    event_tx.unbounded_send(SpeechEvent::ResultCandidates(vec![SpeechCandidate {
+                        text: final_text,
+                        // Sherpa 1-best carries no confidence; review UI shows
+                        // rank only.
+                        confidence: None,
+                    }]));
+            }
+            unsafe {
+                api.stream_reset(recognizer, stream);
+            }
+        }
+
+        if last_level_emit.elapsed() >= std::time::Duration::from_millis(50) {
+            let level = f32::from_bits(level_bits.load(Ordering::Relaxed));
+            let _ = event_tx.unbounded_send(SpeechEvent::Level(level.clamp(0.0, 1.0)));
+            last_level_emit = std::time::Instant::now();
+        }
+    }
+
+    drop(cpal_stream);
+
+    backend_vosk::save_capture_wav(&capture_buf, device_rate);
+
+    if !emitted_final.load(Ordering::SeqCst) {
+        unsafe {
+            api.stream_input_finished(stream);
+            for _ in 0..5 {
+                api.stream_decode(recognizer, stream);
+                while api.stream_is_ready(recognizer, stream) != 0 {
+                    api.stream_decode(recognizer, stream);
+                }
+            }
+        }
+        let final_text = read_result_text(&api, recognizer, stream);
+        if !final_text.trim().is_empty() {
+            emitted_final.store(true, Ordering::SeqCst);
+            let _ = event_tx.unbounded_send(SpeechEvent::ResultCandidates(vec![SpeechCandidate {
+                text: final_text,
+                confidence: None,
+            }]));
+        }
+    } else {
+        crate::platform::app_log::info(
+            "speech: sherpa skipping stop flush (endpoint result already emitted)",
+        );
+    }
+    crate::platform::app_log::info("speech: sherpa session stopped");
+
+    Ok(())
+}
+
+struct SherpaSession {
+    api: SherpaApi,
+    recognizer: *const crate::speech::sherpa_ffi::SherpaOnnxOnlineRecognizer,
+    stream: *const crate::speech::sherpa_ffi::SherpaOnnxOnlineStream,
+}
+unsafe impl Send for SherpaSession {}
+
+impl Drop for SherpaSession {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.stream.is_null() {
+                self.api.stream_destroy(self.stream);
+            }
+            if !self.recognizer.is_null() {
+                self.api.recognizer_destroy(self.recognizer);
+            }
+        }
+    }
+}
+
+fn path_cstring(path: &std::path::Path) -> Result<CString, String> {
+    CString::new(path.to_string_lossy().as_bytes())
+        .map_err(|_| format!("invalid path: {}", path.display()))
+}
+
+fn read_result_text(
+    api: &SherpaApi,
+    recognizer: *const crate::speech::sherpa_ffi::SherpaOnnxOnlineRecognizer,
+    stream: *const crate::speech::sherpa_ffi::SherpaOnnxOnlineStream,
+) -> String {
+    unsafe {
+        let r = api.stream_get_result(recognizer, stream);
+        if r.is_null() {
+            return String::new();
+        }
+        let text = if (*r).text.is_null() {
+            String::new()
+        } else {
+            std::ffi::CStr::from_ptr((*r).text)
+                .to_string_lossy()
+                .into_owned()
+        };
+        api.result_destroy(r);
+        text
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_input_stream(
+    device: &cpal::Device,
+    config: &cpal::SupportedStreamConfig,
+    queue: Arc<Mutex<Vec<f32>>>,
+    level_bits: Arc<AtomicU32>,
+    norm: Arc<Mutex<backend_vosk::AudioNormState>>,
+    capture_buf: Arc<Mutex<Vec<i16>>>,
+    device_rate: u32,
+    err_fn: impl FnMut(cpal::StreamError) + Send + 'static,
+) -> Result<cpal::Stream, String> {
+    use cpal::traits::DeviceTrait;
+    let stream_config: cpal::StreamConfig = config.clone().into();
+    let err_fn = Arc::new(Mutex::new(err_fn));
+    let mk_err = {
+        let err_fn = Arc::clone(&err_fn);
+        move || {
+            let err_fn = Arc::clone(&err_fn);
+            move |err| {
+                if let Ok(mut f) = err_fn.lock() {
+                    f(err);
+                }
+            }
+        }
+    };
+
+    let mk_feed = |queue: Arc<Mutex<Vec<f32>>>,
+                   level_bits: Arc<AtomicU32>,
+                   norm: Arc<Mutex<backend_vosk::AudioNormState>>,
+                   capture_buf: Arc<Mutex<Vec<i16>>>| {
+        move |data: &[i16], _: &_| {
+            feed_sherpa(&norm, &queue, &level_bits, &capture_buf, data, device_rate)
+        }
+    };
+
+    let stream = match config.sample_format() {
+        cpal::SampleFormat::I16 => {
+            let feed = mk_feed(queue, level_bits, norm, capture_buf);
+            device
+                .build_input_stream(&stream_config, feed, mk_err(), None)
+                .map_err(|e| format!("failed to build input stream: {e}"))?
+        }
+        cpal::SampleFormat::F32 => {
+            let queue = Arc::clone(&queue);
+            let level_bits = Arc::clone(&level_bits);
+            let norm = Arc::clone(&norm);
+            let capture_buf = Arc::clone(&capture_buf);
+            device
+                .build_input_stream(
+                    &stream_config,
+                    move |data: &[f32], _: &_| {
+                        let data: Vec<i16> = data
+                            .iter()
+                            .map(|v| (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
+                            .collect();
+                        feed_sherpa(&norm, &queue, &level_bits, &capture_buf, &data, device_rate)
+                    },
+                    mk_err(),
+                    None,
+                )
+                .map_err(|e| format!("failed to build input stream: {e}"))?
+        }
+        cpal::SampleFormat::I32 => {
+            let queue = Arc::clone(&queue);
+            let level_bits = Arc::clone(&level_bits);
+            let norm = Arc::clone(&norm);
+            let capture_buf = Arc::clone(&capture_buf);
+            device
+                .build_input_stream(
+                    &stream_config,
+                    move |data: &[i32], _: &_| {
+                        let data: Vec<i16> = data.iter().map(|v| (*v >> 16) as i16).collect();
+                        feed_sherpa(&norm, &queue, &level_bits, &capture_buf, &data, device_rate)
+                    },
+                    mk_err(),
+                    None,
+                )
+                .map_err(|e| format!("failed to build input stream: {e}"))?
+        }
+        other => return Err(format!("unsupported audio sample format: {other:?}")),
+    };
+    Ok(stream)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn feed_sherpa(
+    norm: &Arc<Mutex<backend_vosk::AudioNormState>>,
+    queue: &Arc<Mutex<Vec<f32>>>,
+    level_bits: &Arc<AtomicU32>,
+    capture_buf: &Arc<Mutex<Vec<i16>>>,
+    data: &[i16],
+    device_rate: u32,
+) {
+    let mono = {
+        let mut norm = match norm.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        norm.process(data)
+    };
+
+    if mono.is_empty() {
+        return;
+    }
+    if let Ok(mut cap) = capture_buf.lock() {
+        cap.extend_from_slice(&mono);
+    }
+    // Post-gain meter so animation matches what the recognizer receives.
+    let mut sum_sq = 0.0f32;
+    for s in &mono {
+        let f = *s as f32 / i16::MAX as f32;
+        sum_sq += f * f;
+    }
+    let rms = (sum_sq / mono.len() as f32).sqrt();
+    level_bits.store((rms * 4.0).clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+
+    let floats = resample_i16_to_f32_16k(&mono, device_rate);
+    if let Ok(mut q) = queue.lock() {
+        q.extend_from_slice(&floats);
+    }
+}
+
+/// Resample post-gain mono to 16 kHz float32 in `[-1, 1]` via linear
+/// interpolation. Device rate is the cpal input rate; sherpa always gets
+/// 16 kHz regardless of the device.
+fn resample_i16_to_f32_16k(input: &[i16], src_rate: u32) -> Vec<f32> {
+    if input.is_empty() || src_rate == 0 {
+        return Vec::new();
+    }
+    if src_rate == MODEL_SAMPLE_RATE {
+        return input.iter().map(|s| *s as f32 / 32768.0).collect();
+    }
+    let ratio = MODEL_SAMPLE_RATE as f64 / src_rate as f64;
+    let out_len = ((input.len() as f64 * ratio).round() as usize).max(1);
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 / ratio;
+        let lo = pos.floor() as usize;
+        let frac = (pos - lo as f64) as f32;
+        let a = input.get(lo).copied().unwrap_or(0);
+        let b = input.get(lo + 1).copied().unwrap_or(a);
+        out.push((a as f32 + (b as f32 - a as f32) * frac) / 32768.0);
+    }
+    out
+}
+
+fn truncate_for_log(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &s[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resample_identity_at_16k() {
+        let input = vec![0i16, 1000, -2000, 32767, -32768];
+        let out = resample_i16_to_f32_16k(&input, 16_000);
+        assert_eq!(out.len(), input.len());
+        for (a, b) in input.iter().zip(out.iter()) {
+            assert!(((*a as f32 / 32768.0) - *b).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn resample_upsamples_8k_to_16k() {
+        let input = vec![1000i16; 160];
+        let out = resample_i16_to_f32_16k(&input, 8_000);
+        assert_eq!(out.len(), 320);
+        for v in out {
+            assert!((v - 1000.0 / 32768.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn resample_downsamples_48k_to_16k() {
+        let input = vec![2000i16; 480];
+        let out = resample_i16_to_f32_16k(&input, 48_000);
+        assert_eq!(out.len(), 160);
+        for v in out {
+            assert!((v - 2000.0 / 32768.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn resample_interpolates_ramps() {
+        // 8 kHz ramp 0 -> 8000 over 8 samples; 16 kHz output has 16 samples.
+        let input: Vec<i16> = (0..8).map(|i| i * 1000).collect();
+        let out = resample_i16_to_f32_16k(&input, 8_000);
+        assert_eq!(out.len(), 16);
+        // Output must be monotone and bounded by the input range.
+        for w in out.windows(2) {
+            assert!(w[1] >= w[0]);
+        }
+        assert!(out[0].abs() < 1e-6);
+        assert!((out[15] - 7000.0 / 32768.0).abs() < 500.0 / 32768.0);
+    }
+
+    #[test]
+    fn resample_rejects_empty_and_zero_rate() {
+        assert!(resample_i16_to_f32_16k(&[], 48_000).is_empty());
+        assert!(resample_i16_to_f32_16k(&[1, 2, 3], 0).is_empty());
+    }
+
+    #[test]
+    fn resample_stays_in_unit_range() {
+        let input = vec![i16::MAX, i16::MIN, 0, 12345, -12345];
+        let out = resample_i16_to_f32_16k(&input, 44_100);
+        assert!(!out.is_empty());
+        for v in out {
+            assert!(v.abs() <= 1.0);
+        }
+    }
 }

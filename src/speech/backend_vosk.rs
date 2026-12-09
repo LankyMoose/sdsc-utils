@@ -461,7 +461,7 @@ fn feed_samples(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChannelMode {
+pub(crate) enum ChannelMode {
     AutoDominant,
     #[cfg(any(debug_assertions, test))]
     Average,
@@ -507,7 +507,7 @@ fn channel_sample(mode: ChannelMode, frame: &[i16], selected: usize, divisor: us
 }
 
 #[derive(Debug, Clone)]
-struct AudioNormState {
+pub(crate) struct AudioNormState {
     channels: usize,
     sample_rate: u32,
     sample_format: String,
@@ -529,7 +529,7 @@ struct AudioNormState {
 }
 
 impl AudioNormState {
-    fn new(
+    pub(crate) fn new(
         channels: u16,
         sample_rate: u32,
         sample_format: cpal::SampleFormat,
@@ -568,7 +568,7 @@ impl AudioNormState {
         }
     }
 
-    fn process(&mut self, data: &[i16]) -> Vec<i16> {
+    pub(crate) fn process(&mut self, data: &[i16]) -> Vec<i16> {
         if self.channels <= 1 {
             let mut mono = data.to_vec();
             self.update_gain_and_apply(&mut mono);
@@ -708,7 +708,7 @@ fn lerp(current: f32, target: f32, alpha: f32) -> f32 {
     current + (target - current) * alpha
 }
 
-fn channel_mode_from_env() -> ChannelMode {
+pub(crate) fn channel_mode_from_env() -> ChannelMode {
     #[cfg(debug_assertions)]
     {
         if let Ok(raw) = std::env::var("SDSC_STT_CHANNEL_MODE") {
@@ -718,7 +718,7 @@ fn channel_mode_from_env() -> ChannelMode {
     ChannelMode::AutoDominant
 }
 
-fn max_gain_from_env() -> f32 {
+pub(crate) fn max_gain_from_env() -> f32 {
     #[cfg(debug_assertions)]
     {
         if let Ok(raw) = std::env::var("SDSC_STT_MAX_GAIN")
@@ -836,7 +836,7 @@ fn json_result_candidates_logged(
     candidates
 }
 
-fn save_capture_wav(capture_buf: &Arc<Mutex<Vec<i16>>>, sample_rate: u32) {
+pub(crate) fn save_capture_wav(capture_buf: &Arc<Mutex<Vec<i16>>>, sample_rate: u32) {
     let samples = match capture_buf.lock() {
         Ok(g) => g.clone(),
         Err(_) => return,
