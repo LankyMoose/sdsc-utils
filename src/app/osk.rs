@@ -513,7 +513,7 @@ impl App {
         let count = match stt.phase {
             SttPhase::Reviewing => stt.candidates.len(),
             SttPhase::NoSpeech | SttPhase::Error(_) => 2, // Retry / Back
-            SttPhase::Listening => 0,
+            SttPhase::Loading | SttPhase::Listening => 0,
         };
         if count == 0 {
             return;
@@ -563,7 +563,7 @@ impl App {
                 }
                 self.cancel_stt_layer("back")
             }
-            SttPhase::Listening => Task::none(),
+            SttPhase::Loading | SttPhase::Listening => Task::none(),
         }
     }
 
@@ -593,7 +593,9 @@ impl App {
         }
         let _ = self.stop_osk_dictation("restart");
         self.osk.state.enter_stt_layer();
-        self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
+        // Real capture starts when backend emits Started; until then show Loading.
+        self.osk.state.stt.phase = crate::ui::osk::SttPhase::Loading;
+        self.osk.state.dictation = crate::ui::osk::DictationStatus::Idle;
         crate::platform::trace::event(
             crate::platform::trace::Lane::Platform,
             "osk.stt.enter_layer",
@@ -650,10 +652,28 @@ impl App {
             return Task::none();
         }
         match event {
+            SpeechEvent::Loading(message) => {
+                if self.osk.state.view_mode == OskViewMode::SttCandidates {
+                    self.osk.state.stt.phase = SttPhase::Loading;
+                    self.osk.state.dictation = crate::ui::osk::DictationStatus::Idle;
+                    self.osk.state.dictation_hypothesis.clear();
+                    self.osk.state.dictation_level = 0.0;
+                }
+                crate::platform::trace::event(
+                    crate::platform::trace::Lane::Platform,
+                    "osk.dictation.loading",
+                )
+                .field("message", message.as_str())
+                .emit();
+                Task::none()
+            }
             SpeechEvent::Started => {
                 self.osk.state.dictation = crate::ui::osk::DictationStatus::Listening;
                 self.osk.state.dictation_hypothesis.clear();
                 self.osk.state.dictation_level = 0.0;
+                if self.osk.state.view_mode == OskViewMode::SttCandidates {
+                    self.osk.state.stt.phase = SttPhase::Listening;
+                }
                 crate::platform::trace::event(
                     crate::platform::trace::Lane::Platform,
                     "osk.dictation.started",
@@ -714,7 +734,10 @@ impl App {
                 self.osk.state.dictation_hypothesis.clear();
                 self.osk.state.dictation_level = 0.0;
                 if self.osk.state.view_mode == OskViewMode::SttCandidates
-                    && matches!(self.osk.state.stt.phase, SttPhase::Listening)
+                    && matches!(
+                        self.osk.state.stt.phase,
+                        SttPhase::Loading | SttPhase::Listening
+                    )
                 {
                     self.osk.state.dictation = crate::ui::osk::DictationStatus::Idle;
                     self.osk.state.stt.phase = SttPhase::NoSpeech;

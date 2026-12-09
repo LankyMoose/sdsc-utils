@@ -63,6 +63,7 @@ pub enum OskViewMode {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SttPhase {
     #[default]
+    Loading,
     Listening,
     Reviewing,
     NoSpeech,
@@ -370,6 +371,7 @@ fn dictation_status_text(
 
 fn stt_hint(stt: &SttCandidateUi) -> &'static str {
     match stt.phase {
+        SttPhase::Loading => "Loading model... · Circle Cancel",
         SttPhase::Listening => "Listening... · Circle Cancel",
         SttPhase::Reviewing => "D-pad Select · Cross Insert · Circle Cancel",
         SttPhase::NoSpeech => "D-pad Select · Cross Retry · Circle Back",
@@ -383,6 +385,14 @@ fn stt_candidate_body(state: &OskState) -> Element<'static, OskMessage> {
     let mut col = column![].spacing(8).width(Fill);
 
     match &stt.phase {
+        SttPhase::Loading => {
+            col = col.push(text("Loading speech model...").size(14.0).color(theme::INK));
+            col = col.push(
+                text("Large models can take a moment. The UI stays responsive.")
+                    .size(12.0)
+                    .color(theme::MUTED),
+            );
+        }
         SttPhase::Listening => {
             col = col.push(dictation_status_text(
                 &state.dictation,

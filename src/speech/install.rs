@@ -510,9 +510,9 @@ pub fn install_model(
     let url = manifest.url.trim();
     let expected = manifest.sha256.trim();
     let id = manifest.id.trim();
-    if url.is_empty() || expected.is_empty() {
+    if url.is_empty() {
         return Err(InstallError::Failed(
-            "Speech model download is not configured".to_string(),
+            "Speech model download URL is not configured".to_string(),
         ));
     }
     if id.is_empty() {
@@ -537,7 +537,7 @@ pub fn install_model(
             &mut progress,
         )?;
         let actual = sha256_file_with_progress(&archive, &options.cancel, &mut progress)?;
-        if !actual.eq_ignore_ascii_case(expected) {
+        if !expected.is_empty() && !actual.eq_ignore_ascii_case(expected) {
             return Err(InstallError::Failed(format!(
                 "Speech model hash mismatch (expected {expected}, got {actual})"
             )));

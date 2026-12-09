@@ -347,6 +347,15 @@ pub enum SpeechInstallKind {
     Model,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpeechModelRow {
+    pub id: String,
+    pub label: String,
+    pub installed: bool,
+    pub selected: bool,
+    pub size: u64,
+}
+
 /// Install/uninstall phases shown by Home. Mirrors the installer's
 /// progress events without coupling `ui` to the CEF-only module (UI-only
 /// builds compile this).
@@ -476,6 +485,7 @@ pub const SETTINGS_SPEECH_MODEL: usize = 7;
 pub enum HomeSettingChoice {
     AutoOpen(HomeAutoOpen),
     DownloadLimit(u32),
+    SpeechModel(&'static str),
 }
 
 /// Active Identify ring flash for one controller card.
@@ -572,8 +582,13 @@ pub struct State {
     pub speech_installing: Option<SpeechInstallKind>,
     pub speech_install_progress: EngineProgress,
     pub speech_install_error: Option<String>,
-    /// One-shot consent arm for default remote model download.
+    /// One-shot consent arm for remote model download.
     pub speech_model_consent_armed: bool,
+    /// Selected Vosk model id for install.
+    pub speech_selected_model_id: String,
+    /// Speech models management popup.
+    pub speech_models_open: bool,
+    pub speech_models_focus: usize,
     /// Home shell settings screen.
     pub settings_open: bool,
     pub settings_focus: usize,
@@ -643,6 +658,9 @@ impl Default for State {
             speech_install_progress: EngineProgress::default(),
             speech_install_error: None,
             speech_model_consent_armed: false,
+            speech_selected_model_id: "vosk-model-small-en-us-0.15".to_string(),
+            speech_models_open: false,
+            speech_models_focus: 0,
             settings_open: false,
             settings_focus: 0,
             settings_menu: None,
@@ -766,7 +784,10 @@ impl State {
     /// display-only there), hidden only while an Info/action modal owns the
     /// screen.
     pub fn dock_visible(&self) -> bool {
-        !self.controllers.is_empty() && self.apps_info.is_none() && self.apps_menu.is_none()
+        !self.controllers.is_empty()
+            && self.apps_info.is_none()
+            && self.apps_menu.is_none()
+            && !self.speech_models_open
     }
 
     /// Select/Share toggles the dock: collapsed ring column ↔ expanded list.
@@ -1035,6 +1056,7 @@ impl State {
         self.settings_open = false;
         self.settings_focus = 0;
         self.settings_menu = None;
+        self.speech_models_open = false;
         self.install_error = None;
     }
 
@@ -1071,6 +1093,7 @@ impl State {
         self.info_scroll_y = 0.0;
         self.install_error = None;
         self.speech_model_consent_armed = false;
+        self.speech_models_open = false;
         // Settings owns the screen; a Triangle hold started on the dock must
         // not complete behind it.
         self.reset_triangle_hold();
@@ -1081,6 +1104,7 @@ impl State {
         self.settings_focus = 0;
         self.settings_menu = None;
         self.speech_model_consent_armed = false;
+        self.speech_models_open = false;
     }
 
     /// Dynamic visibility: sliders disappear with their master toggle; the
@@ -1184,7 +1208,11 @@ impl State {
             return self.speech_install_progress.label().to_string();
         }
         if self.speech_model_ready {
-            "Installed".to_string()
+            if self.speech_selected_model_id.is_empty() {
+                "Installed".to_string()
+            } else {
+                format!("Installed ({})", self.speech_selected_model_id)
+            }
         } else if let Some(err) = &self.speech_install_error {
             if self.speech_installing.is_none() {
                 if self.speech_model_consent_armed {
@@ -1200,6 +1228,54 @@ impl State {
         }
     }
 
+    pub fn speech_model_rows(&self) -> Vec<SpeechModelRow> {
+        let data = crate::persist::paths::data_dir();
+        let installed = crate::speech::model::installed_model_ids(&data);
+        let current = crate::speech::model::installed_model_id(&data);
+        crate::speech::model::MODEL_CATALOG
+            .iter()
+            .map(|m| SpeechModelRow {
+                id: m.id.to_string(),
+                label: m.label.to_string(),
+                installed: installed.iter().any(|id| id == m.id),
+                selected: current.as_deref() == Some(m.id),
+                size: m.size,
+            })
+            .collect()
+    }
+
+    pub fn open_speech_models(&mut self) {
+        let rows = self.speech_model_rows();
+        let selected = rows.iter().position(|r| r.selected).unwrap_or(0);
+        self.speech_models_focus = selected.min(rows.len().saturating_sub(1));
+        self.speech_models_open = true;
+    }
+
+    pub fn close_speech_models(&mut self) {
+        self.speech_models_open = false;
+    }
+
+    pub fn speech_models_move(&mut self, delta: i32) -> MoveOutcome {
+        let len = crate::speech::model::MODEL_CATALOG.len();
+        dispatch_list(
+            &mut self.nav,
+            &mut self.speech_models_focus,
+            len,
+            NavAxis::Vertical,
+            delta,
+        )
+    }
+
+    pub fn speech_selected_label(&self) -> String {
+        let data = crate::persist::paths::data_dir();
+        match crate::speech::model::installed_model_id(&data) {
+            Some(id) => crate::speech::model::catalog_model(&id)
+                .map(|m| m.label.to_string())
+                .unwrap_or(id),
+            None => "None".to_string(),
+        }
+    }
+
     pub fn sync_speech_status(&mut self) {
         self.speech_runtime_ready = matches!(
             crate::speech::runtime::runtime_status(),
@@ -1209,6 +1285,12 @@ impl State {
             crate::speech::model::model_status(),
             crate::speech::model::ModelStatus::Ready(_)
         );
+        if self.speech_installing.is_none()
+            && let Some(id) =
+                crate::speech::model::installed_model_id(&crate::persist::paths::data_dir())
+        {
+            self.speech_selected_model_id = id;
+        }
     }
 
     pub fn set_settings(
@@ -1270,6 +1352,7 @@ impl State {
         match row {
             SETTINGS_AUTO_OPEN => AUTO_OPEN_MODES.len(),
             SETTINGS_DOWNLOAD => DOWNLOAD_LIMIT_OPTIONS_KBPS.len(),
+            SETTINGS_SPEECH_MODEL => crate::speech::model::MODEL_CATALOG.len(),
             _ => 0,
         }
     }
@@ -1284,6 +1367,10 @@ impl State {
                 .get(index)
                 .map(|kbps| download_limit_label(*kbps))
                 .unwrap_or_default(),
+            SETTINGS_SPEECH_MODEL => crate::speech::model::MODEL_CATALOG
+                .get(index)
+                .map(|m| m.label.to_string())
+                .unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -1296,6 +1383,9 @@ impl State {
             SETTINGS_DOWNLOAD => DOWNLOAD_LIMIT_OPTIONS_KBPS
                 .get(index)
                 .is_some_and(|kbps| *kbps == self.download_limit_kbps),
+            SETTINGS_SPEECH_MODEL => crate::speech::model::MODEL_CATALOG
+                .get(index)
+                .is_some_and(|m| m.id == self.speech_selected_model_id),
             _ => false,
         }
     }
@@ -1309,6 +1399,10 @@ impl State {
             SETTINGS_DOWNLOAD => DOWNLOAD_LIMIT_OPTIONS_KBPS
                 .iter()
                 .position(|kbps| *kbps == self.download_limit_kbps)
+                .unwrap_or(0),
+            SETTINGS_SPEECH_MODEL => crate::speech::model::MODEL_CATALOG
+                .iter()
+                .position(|m| m.id == self.speech_selected_model_id)
                 .unwrap_or(0),
             _ => 0,
         }
@@ -1325,6 +1419,9 @@ impl State {
                 .get(highlight)
                 .copied()
                 .map(HomeSettingChoice::DownloadLimit),
+            SETTINGS_SPEECH_MODEL => crate::speech::model::MODEL_CATALOG
+                .get(highlight)
+                .map(|m| HomeSettingChoice::SpeechModel(m.id)),
             _ => None,
         }
     }
@@ -1337,6 +1434,7 @@ impl State {
         self.apps_menu_focus = 0;
         self.apps_info = None;
         self.info_scroll_y = 0.0;
+        self.speech_models_open = false;
     }
 
     pub fn close_apps_menu(&mut self) {
@@ -1722,7 +1820,8 @@ pub fn view<'a>(
             .into()
     };
 
-    let modal_open = state.apps_info.is_some() || state.apps_menu.is_some();
+    let modal_open =
+        state.apps_info.is_some() || state.apps_menu.is_some() || state.speech_models_open;
     // While a modal card owns the screen, leave Home card unshielded so a
     // click anywhere outside the modal falls through to the backdrop (same
     // as PS).
@@ -1752,6 +1851,9 @@ pub fn view<'a>(
     }
     if let Some(index) = state.apps_menu {
         layers.push(apps_menu(state, index, fade));
+    }
+    if state.speech_models_open {
+        layers.push(speech_models_menu(state, fade));
     }
 
     stack(layers).width(Fill).height(Fill).into()
@@ -2442,14 +2544,14 @@ fn settings_view<'a>(state: &'a State, stage_w: f32, fade: f32) -> Element<'a, H
                     }
                     SETTINGS_SPEECH_MODEL => {
                         let subtitle = speech_row_subtitle(
-                            "Small English model by default",
+                            "Manage downloaded speech models",
                             Some(crate::ui::home::SpeechInstallKind::Model),
                             state,
                         );
                         settings_selector_row(
                             SETTINGS_ROWS[i],
                             Some(subtitle),
-                            &state.settings_value(i),
+                            &state.speech_selected_label(),
                             focused,
                             fade,
                         )
@@ -2942,6 +3044,72 @@ fn apps_menu<'a>(state: &State, index: usize, fade: f32) -> Element<'a, HomeMess
     )
     .padding(10)
     .width(Length::Fixed(230.0))
+    .style(move |theme| card_style(fade, theme));
+    let card = crate::ui::mouse_shield::mouse_shield(card);
+    container(card)
+        .width(Fill)
+        .height(Fill)
+        .center_x(Fill)
+        .center_y(Fill)
+        .into()
+}
+
+fn speech_models_menu<'a>(state: &State, fade: f32) -> Element<'a, HomeMessage> {
+    let rows_data = state.speech_model_rows();
+    let mut rows = column![].spacing(4).width(Fill);
+    for (i, model) in rows_data.iter().enumerate() {
+        let focused = i == state.speech_models_focus;
+        let mut status_parts: Vec<String> = Vec::new();
+        if state.speech_installing == Some(SpeechInstallKind::Model)
+            && state.speech_selected_model_id == model.id
+        {
+            status_parts.push(state.speech_install_progress.label().to_string());
+        } else if model.installed {
+            status_parts.push("Installed".to_string());
+        } else {
+            status_parts.push("Not installed".to_string());
+        }
+        if model.selected {
+            status_parts.push("Selected".to_string());
+        }
+        let status = status_parts.join(" · ");
+        let size_mb = (model.size as f64 / (1024.0 * 1024.0)).round() as u64;
+        let subtitle = format!("{status} · {size_mb} MB");
+        let ink = theme::scale_alpha(theme::INK, fade);
+        let muted = theme::scale_alpha(theme::MUTED, fade);
+        rows = rows.push(
+            container(
+                column![
+                    text(model.label.clone()).size(14.0).color(ink),
+                    text(subtitle).size(11.0).color(muted),
+                ]
+                .spacing(2),
+            )
+            .width(Fill)
+            .padding([8, 10])
+            .style(move |theme| menu_row_style(focused, fade, theme)),
+        );
+    }
+    let card = container(
+        column![
+            row![
+                faded_svg(svg_icon::DOWNLOAD_SVG, 22.0, theme::INK, fade),
+                text("Speech models")
+                    .size(16.0)
+                    .color(theme::scale_alpha(theme::INK, fade)),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            text("Select a model to use. Uninstalled models will download.")
+                .size(11.0)
+                .color(theme::scale_alpha(theme::MUTED, fade)),
+            space().height(6),
+            rows,
+        ]
+        .spacing(4),
+    )
+    .padding(10)
+    .width(Length::Fixed(420.0))
     .style(move |theme| card_style(fade, theme));
     let card = crate::ui::mouse_shield::mouse_shield(card);
     container(card)

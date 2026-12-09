@@ -29,6 +29,8 @@ pub struct SpeechCandidate {
 /// Events emitted by the speech recognition worker.
 #[derive(Debug, Clone)]
 pub enum SpeechEvent {
+    /// Backend is loading runtime/model before capture starts.
+    Loading(String),
     /// Recognizer is listening.
     Started,
     /// Partial hypothesis (UI may display, but must not commit).
@@ -84,28 +86,47 @@ fn start_real() -> (SpeechHandle, SpeechStream) {
     let runtime = match runtime::runtime_status() {
         runtime::RuntimeStatus::Ready(dir) => dir,
         runtime::RuntimeStatus::NotInstalled => {
+            crate::platform::app_log::warn("speech: start failed: runtime not installed");
             return start_unavailable(
                 "Speech runtime is not installed. Install the speech engine in Settings.",
             );
         }
         runtime::RuntimeStatus::Invalid(dir) => {
+            crate::platform::app_log::warn(format!(
+                "speech: start failed: runtime invalid at {}",
+                dir.display()
+            ));
             return start_unavailable(&format!("Speech runtime is invalid: {}", dir.display()));
         }
     };
     let model = match model::model_status() {
         model::ModelStatus::Ready(dir) => dir,
         model::ModelStatus::NotInstalled => {
+            crate::platform::app_log::warn("speech: start failed: model not installed");
             return start_unavailable(
                 "Speech model is not installed. Install a speech model in Settings.",
             );
         }
         model::ModelStatus::Invalid(dir) => {
+            crate::platform::app_log::warn(format!(
+                "speech: start failed: model invalid at {}",
+                dir.display()
+            ));
             return start_unavailable(&format!("Speech model is invalid: {}", dir.display()));
         }
         model::ModelStatus::NotFound(dir) => {
+            crate::platform::app_log::warn(format!(
+                "speech: start failed: model not found at {}",
+                dir.display()
+            ));
             return start_unavailable(&format!("Speech model not found: {}", dir.display()));
         }
     };
+    crate::platform::app_log::info(format!(
+        "speech: starting vosk runtime={} model={}",
+        runtime.display(),
+        model.display()
+    ));
     backend::start_vosk(runtime, model)
 }
 
@@ -290,6 +311,24 @@ async fn async_std_like_sleep(ms: u64) {
 }
 
 #[allow(dead_code)]
+/// Preload the currently configured Vosk model in the background so the first
+/// dictation session doesn't pay the full model-load cost.
+pub fn prewarm_current_model() {
+    let runtime = match runtime::runtime_status() {
+        runtime::RuntimeStatus::Ready(dir) => dir,
+        _ => return,
+    };
+    let model = match model::model_status() {
+        model::ModelStatus::Ready(dir) => dir,
+        _ => return,
+    };
+    backend::prewarm_model(runtime, model);
+}
+
+pub fn clear_model_cache() {
+    backend::clear_model_cache();
+}
+
 fn start_unavailable(reason: &str) -> (SpeechHandle, SpeechStream) {
     let reason = reason.to_string();
     let stream = stream::channel(4, async move |mut output| {

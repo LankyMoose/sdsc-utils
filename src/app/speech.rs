@@ -24,6 +24,28 @@ impl App {
         self.home_state.sync_speech_status();
     }
 
+    pub(crate) fn select_speech_model(&mut self, id: &str) -> Task<Message> {
+        match crate::speech::model::set_current_model(id) {
+            Ok(path) => {
+                self.home_state.speech_selected_model_id = id.to_string();
+                self.home_state.speech_install_error = None;
+                self.home_state.speech_model_consent_armed = false;
+                self.sync_speech_status();
+                crate::speech::clear_model_cache();
+                crate::speech::prewarm_current_model();
+                crate::platform::app_log::info(format!(
+                    "speech: model selected current id={id} path={}",
+                    path.display()
+                ));
+            }
+            Err(err) => {
+                self.home_state.speech_install_error = Some(err.clone());
+                crate::platform::app_log::warn(format!("speech: model select failed: {err}"));
+            }
+        }
+        Task::none()
+    }
+
     pub(crate) fn start_speech_runtime_install(&mut self) -> Task<Message> {
         self.start_speech_install(crate::ui::home::SpeechInstallKind::Runtime)
     }
@@ -38,7 +60,9 @@ impl App {
         }
         let manifest = match kind {
             crate::ui::home::SpeechInstallKind::Runtime => speech_runtime_manifest(),
-            crate::ui::home::SpeechInstallKind::Model => speech_model_manifest(),
+            crate::ui::home::SpeechInstallKind::Model => {
+                speech_model_manifest(&self.home_state.speech_selected_model_id)
+            }
         };
         let manifest = match manifest {
             Ok(m) => m,
@@ -52,26 +76,44 @@ impl App {
 
         if kind == crate::ui::home::SpeechInstallKind::Model
             && !self.home_state.speech_model_consent_armed
-            && speech_model_uses_default_source()
             && let SpeechManifest::Model(m) = &manifest
         {
-            let mb = (m.size as f64 / (1024.0 * 1024.0)).round() as u64;
-            self.home_state.speech_install_error = Some(format!(
-                "Download {} ({mb} MB, {}, {}). Press Confirm again to install.",
-                m.id,
-                if m.license.is_empty() {
-                    "license unknown"
+            let needs_consent = speech_model_uses_default_source() || m.sha256.trim().is_empty();
+            if needs_consent {
+                let mb = (m.size as f64 / (1024.0 * 1024.0)).round() as u64;
+                let verify = if m.sha256.trim().is_empty() {
+                    "SHA256 not configured (unverified)"
                 } else {
-                    &m.license
-                },
-                if m.source.is_empty() {
-                    "source unknown"
-                } else {
-                    &m.source
-                },
-            ));
-            self.home_state.speech_model_consent_armed = true;
-            return Task::none();
+                    "SHA256 verified"
+                };
+                let msg = format!(
+                    "Download {} ({mb} MB, {}, {}). {}. Press Confirm again to install.",
+                    m.id,
+                    if m.license.is_empty() {
+                        "license unknown"
+                    } else {
+                        &m.license
+                    },
+                    if m.source.is_empty() {
+                        "source unknown"
+                    } else {
+                        &m.source
+                    },
+                    verify,
+                );
+                crate::platform::app_log::info(format!(
+                    "speech: model install needs confirmation id={} mb={mb} sha256={}",
+                    m.id,
+                    if m.sha256.trim().is_empty() {
+                        "none"
+                    } else {
+                        "configured"
+                    }
+                ));
+                self.home_state.speech_install_error = Some(msg);
+                self.home_state.speech_model_consent_armed = true;
+                return Task::none();
+            }
         }
         self.home_state.speech_model_consent_armed = false;
 
@@ -84,6 +126,34 @@ impl App {
             bytes_total: None,
             rate_bps: None,
         };
+        match &manifest {
+            SpeechManifest::Runtime(m) => {
+                crate::platform::app_log::info(format!(
+                    "speech: runtime install started version={} url={} sha256={}",
+                    m.version,
+                    m.url,
+                    if m.sha256.trim().is_empty() {
+                        "none"
+                    } else {
+                        "configured"
+                    }
+                ));
+            }
+            SpeechManifest::Model(m) => {
+                crate::platform::app_log::info(format!(
+                    "speech: model install started id={} lang={} url={} size={} sha256={}",
+                    m.id,
+                    m.language,
+                    m.url,
+                    m.size,
+                    if m.sha256.trim().is_empty() {
+                        "none"
+                    } else {
+                        "configured"
+                    }
+                ));
+            }
+        }
 
         self.speech_install_generation = self.speech_install_generation.wrapping_add(1);
         let generation = self.speech_install_generation;
@@ -155,6 +225,7 @@ impl App {
         if self.home_state.speech_installing.is_none() {
             return Task::none();
         }
+        crate::platform::app_log::info("speech: install cancel requested");
         self.speech_install_cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.home_state.speech_install_progress.phase = crate::ui::home::EnginePhase::Cancelling;
@@ -191,6 +262,9 @@ impl App {
                 self.home_state.speech_install_progress =
                     crate::ui::home::EngineProgress::default();
                 self.sync_speech_status();
+                if matches!(kind, crate::ui::home::SpeechInstallKind::Model) {
+                    crate::speech::prewarm_current_model();
+                }
                 crate::platform::app_log::info(format!(
                     "speech: {:?} installed at {}",
                     kind,
@@ -259,7 +333,7 @@ fn speech_runtime_manifest() -> Result<SpeechManifest, String> {
     ))
 }
 
-fn speech_model_manifest() -> Result<SpeechManifest, String> {
+fn speech_model_manifest(selected_model_id: &str) -> Result<SpeechManifest, String> {
     if let Ok(url) = std::env::var("SDSC_VOSK_MODEL_MANIFEST_URL") {
         let url = url.trim().to_string();
         if !url.is_empty() {
@@ -271,33 +345,34 @@ fn speech_model_manifest() -> Result<SpeechManifest, String> {
     }
     let url = std::env::var("SDSC_VOSK_MODEL_URL").unwrap_or_default();
     let url = url.trim().to_string();
-    if url.is_empty() {
-        // Built-in default: small English model. License/size shown before install.
+    if !url.is_empty() {
+        let sha256 = resolve_sha256(&url, "SDSC_VOSK_MODEL_SHA256").unwrap_or_default();
+        let id = std::env::var("SDSC_VOSK_MODEL_ID").unwrap_or_else(|_| "vosk-model".to_string());
         return Ok(SpeechManifest::Model(
             crate::speech::install::ModelManifest {
-                id: "vosk-model-small-en-us-0.15".to_string(),
-                language: "en-us".to_string(),
-                url: "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
-                    .to_string(),
-                sha256: "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"
-                    .to_string(),
-                size: 41_205_931,
-                license: "Apache-2.0".to_string(),
-                source: "https://alphacephei.com/vosk/models".to_string(),
+                id,
+                language: std::env::var("SDSC_VOSK_MODEL_LANGUAGE").unwrap_or_default(),
+                url,
+                sha256,
+                size: 0,
+                license: std::env::var("SDSC_VOSK_MODEL_LICENSE").unwrap_or_default(),
+                source: std::env::var("SDSC_VOSK_MODEL_SOURCE").unwrap_or_default(),
             },
         ));
     }
-    let sha256 = resolve_sha256(&url, "SDSC_VOSK_MODEL_SHA256")?;
-    let id = std::env::var("SDSC_VOSK_MODEL_ID").unwrap_or_else(|_| "vosk-model".to_string());
+
+    let spec = crate::speech::model::catalog_model(selected_model_id)
+        .copied()
+        .unwrap_or(crate::speech::model::MODEL_CATALOG[0]);
     Ok(SpeechManifest::Model(
         crate::speech::install::ModelManifest {
-            id,
-            language: std::env::var("SDSC_VOSK_MODEL_LANGUAGE").unwrap_or_default(),
-            url,
-            sha256,
-            size: 0,
-            license: std::env::var("SDSC_VOSK_MODEL_LICENSE").unwrap_or_default(),
-            source: std::env::var("SDSC_VOSK_MODEL_SOURCE").unwrap_or_default(),
+            id: spec.id.to_string(),
+            language: spec.language.to_string(),
+            url: spec.url.to_string(),
+            sha256: spec.sha256.to_string(),
+            size: spec.size,
+            license: spec.license.to_string(),
+            source: spec.source.to_string(),
         },
     ))
 }
