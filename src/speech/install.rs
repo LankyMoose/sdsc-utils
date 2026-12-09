@@ -1,15 +1,20 @@
-//! APPDATA DLC install/manage contract for speech payloads (types only).
+//! APPDATA DLC install/manage for speech runtime and model.
 //!
-//! Generic manifest, progress, error, and option types shared by engine
-//! runtimes and model payloads. The download / SHA-256 / zip / progress /
-//! cancel machinery was Vosk-wired and removed with the Vosk backend; the
-//! sherpa DLC slice re-adds it driven by sherpa manifests (see
-//! `notes/work/onnx-pivot.md`). Shapes below are unchanged on purpose so the
-//! DLC slice plugs back in without touching call sites.
+//! Separate payloads: runtime DLLs (small, stable) and language-specific
+//! model file sets, versioned under `%APPDATA%/sdsc-utils/lib/sherpa/`.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering as AtomicOrdering};
+use std::time::{Duration, Instant};
+
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const REPORT_INTERVAL: Duration = Duration::from_millis(100);
+const THROTTLE_SLICE: Duration = Duration::from_millis(25);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeManifest {
@@ -35,6 +40,38 @@ pub struct ModelManifest {
     pub sha256: String,
     #[serde(default)]
     pub size: u64,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+/// One file of a sherpa model payload, downloaded and verified individually.
+/// Sherpa models ship as loose files (no signed bundle), so each file carries
+/// its own URL + SHA-256 (HF per-blob hashes).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestFile {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// Sherpa model manifest: id + file set + license metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SherpaModelManifest {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub files: Vec<ManifestFile>,
     #[serde(default)]
     pub license: String,
     #[serde(default)]
@@ -78,4 +115,515 @@ impl InstallOptions {
             cancel,
         }
     }
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<(), InstallError> {
+    if cancel.load(AtomicOrdering::Relaxed) {
+        Err(InstallError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+struct RateLimiter {
+    limit_kbps: Arc<AtomicU32>,
+    tokens: f64,
+    last: Instant,
+}
+
+impl RateLimiter {
+    fn new(limit_kbps: Arc<AtomicU32>) -> Self {
+        Self {
+            limit_kbps,
+            tokens: 0.0,
+            last: Instant::now(),
+        }
+    }
+
+    fn throttle(&mut self, bytes: u64, cancel: &AtomicBool) -> Result<(), InstallError> {
+        loop {
+            check_cancel(cancel)?;
+            let kbps = self.limit_kbps.load(AtomicOrdering::Relaxed);
+            if kbps == 0 {
+                self.tokens = 0.0;
+                self.last = Instant::now();
+                return Ok(());
+            }
+            let rate = f64::from(kbps) * 1024.0;
+            let now = Instant::now();
+            let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+            self.last = now;
+            self.tokens = (self.tokens + elapsed * rate).min(rate);
+            let need = bytes as f64;
+            if self.tokens >= need {
+                self.tokens -= need;
+                return Ok(());
+            }
+            let remaining = Duration::from_secs_f64((need - self.tokens) / rate);
+            std::thread::sleep(remaining.min(THROTTLE_SLICE));
+        }
+    }
+}
+
+fn download(
+    url: &str,
+    dest: &Path,
+    limit_kbps: Arc<AtomicU32>,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(InstallProgress),
+) -> Result<(), InstallError> {
+    let local_path = url.strip_prefix("file:///").map(PathBuf::from).or_else(|| {
+        let p = PathBuf::from(url);
+        if p.is_file() { Some(p) } else { None }
+    });
+    if let Some(path) = local_path {
+        return copy_local_file(&path, dest, limit_kbps, cancel, progress);
+    }
+
+    let response = ureq::get(url)
+        .header("User-Agent", "sdsc-utils")
+        .config()
+        .timeout_global(Some(DOWNLOAD_TIMEOUT))
+        .build()
+        .call()
+        .map_err(|e| InstallError::Failed(format!("download failed: {e}")))?;
+    let expected = response.body().content_length();
+    progress(InstallProgress::Downloading {
+        received: 0,
+        total: expected,
+    });
+    let mut reader = response.into_body().into_reader();
+    let mut file = std::fs::File::create(dest)
+        .map_err(|e| InstallError::Failed(format!("create archive: {e}")))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut limiter = RateLimiter::new(limit_kbps);
+    let mut received = 0u64;
+    let mut last_report = Instant::now();
+    loop {
+        check_cancel(cancel)?;
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| InstallError::Failed(format!("download read: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        received += n as u64;
+        if received > MAX_ARCHIVE_BYTES {
+            return Err(InstallError::Failed(
+                "Speech archive is unexpectedly large".to_string(),
+            ));
+        }
+        file.write_all(&buf[..n])
+            .map_err(|e| InstallError::Failed(format!("download write: {e}")))?;
+        limiter.throttle(n as u64, cancel)?;
+        if last_report.elapsed() >= REPORT_INTERVAL {
+            progress(InstallProgress::Downloading {
+                received,
+                total: expected,
+            });
+            last_report = Instant::now();
+        }
+    }
+    progress(InstallProgress::Downloading {
+        received,
+        total: expected,
+    });
+    Ok(())
+}
+
+fn copy_local_file(
+    src: &Path,
+    dest: &Path,
+    limit_kbps: Arc<AtomicU32>,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(InstallProgress),
+) -> Result<(), InstallError> {
+    let expected = std::fs::metadata(src).ok().map(|m| m.len());
+    progress(InstallProgress::Downloading {
+        received: 0,
+        total: expected,
+    });
+    let mut reader = std::fs::File::open(src)
+        .map_err(|e| InstallError::Failed(format!("open local archive: {e}")))?;
+    let mut file = std::fs::File::create(dest)
+        .map_err(|e| InstallError::Failed(format!("create archive: {e}")))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut limiter = RateLimiter::new(limit_kbps);
+    let mut received = 0u64;
+    let mut last_report = Instant::now();
+    loop {
+        check_cancel(cancel)?;
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| InstallError::Failed(format!("read local archive: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        received += n as u64;
+        file.write_all(&buf[..n])
+            .map_err(|e| InstallError::Failed(format!("write archive: {e}")))?;
+        limiter.throttle(n as u64, cancel)?;
+        if last_report.elapsed() >= REPORT_INTERVAL {
+            progress(InstallProgress::Downloading {
+                received,
+                total: expected,
+            });
+            last_report = Instant::now();
+        }
+    }
+    progress(InstallProgress::Downloading {
+        received,
+        total: expected,
+    });
+    Ok(())
+}
+
+fn sha256_file_with_progress(
+    path: &Path,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(InstallProgress),
+) -> Result<String, InstallError> {
+    let total = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    progress(InstallProgress::Verifying { done: 0, total });
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| InstallError::Failed(format!("open archive: {e}")))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut done = 0u64;
+    let mut last_report = Instant::now();
+    loop {
+        check_cancel(cancel)?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| InstallError::Failed(format!("hash read: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        done += n as u64;
+        if last_report.elapsed() >= REPORT_INTERVAL {
+            progress(InstallProgress::Verifying { done, total });
+            last_report = Instant::now();
+        }
+    }
+    progress(InstallProgress::Verifying { done, total });
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn extract_zip(
+    archive: &Path,
+    dest: &Path,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(InstallProgress),
+) -> Result<(), InstallError> {
+    let file = std::fs::File::open(archive)
+        .map_err(|e| InstallError::Failed(format!("open archive: {e}")))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|e| InstallError::Failed(format!("read archive: {e}")))?;
+    let total_bytes: u64 = (0..zip.len())
+        .filter_map(|i| zip.by_index(i).ok().map(|entry| entry.size()))
+        .sum();
+    progress(InstallProgress::Extracting {
+        done: 0,
+        total: total_bytes,
+    });
+    let mut done = 0u64;
+    let mut last_report = Instant::now();
+    for i in 0..zip.len() {
+        check_cancel(cancel)?;
+        let mut entry = zip
+            .by_index(i)
+            .map_err(|e| InstallError::Failed(format!("archive entry {i}: {e}")))?;
+        let Some(path) = entry.enclosed_name() else {
+            return Err(InstallError::Failed(format!(
+                "archive entry {i} escapes the install directory"
+            )));
+        };
+        let out = dest.join(path);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out)
+                .map_err(|e| InstallError::Failed(format!("create dir: {e}")))?;
+        } else {
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| InstallError::Failed(format!("create dir: {e}")))?;
+            }
+            let mut out_file = std::fs::File::create(&out)
+                .map_err(|e| InstallError::Failed(format!("create file: {e}")))?;
+            std::io::copy(&mut entry, &mut out_file)
+                .map_err(|e| InstallError::Failed(format!("extract file: {e}")))?;
+        }
+        done += entry.size();
+        if last_report.elapsed() >= REPORT_INTERVAL {
+            progress(InstallProgress::Extracting {
+                done,
+                total: total_bytes,
+            });
+            last_report = Instant::now();
+        }
+    }
+    progress(InstallProgress::Extracting {
+        done: total_bytes.max(done),
+        total: total_bytes.max(done),
+    });
+    Ok(())
+}
+
+/// Find a directory (root or nested) containing `marker_file`. Archives
+/// often wrap the payload one level deep; this keeps installs working
+/// without hardcoding the wrapper name.
+fn find_dir_with_file(root: &Path, marker_file: &str) -> Option<PathBuf> {
+    if root.join(marker_file).is_file() {
+        return Some(root.to_path_buf());
+    }
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir()
+            && let Some(found) = find_dir_with_file(&path, marker_file)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn copy_dir(src: &Path, dst: &Path, cancel: &AtomicBool) -> Result<(), InstallError> {
+    for entry in
+        std::fs::read_dir(src).map_err(|e| InstallError::Failed(format!("read dir: {e}")))?
+    {
+        check_cancel(cancel)?;
+        let entry = entry.map_err(|e| InstallError::Failed(format!("read dir entry: {e}")))?;
+        let path = entry.path();
+        let out = dst.join(entry.file_name());
+        if path.is_dir() {
+            std::fs::create_dir_all(&out)
+                .map_err(|e| InstallError::Failed(format!("create dir: {e}")))?;
+            copy_dir(&path, &out, cancel)?;
+        } else {
+            std::fs::copy(&path, &out)
+                .map_err(|e| InstallError::Failed(format!("copy file: {e}")))?;
+        }
+    }
+    Ok(())
+}
+
+fn now_stamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn write_text_file(path: &Path, content: &str) -> Result<(), InstallError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| InstallError::Failed(format!("create dir {}: {e}", parent.display())))?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, content.as_bytes())
+        .map_err(|e| InstallError::Failed(format!("write {}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, path)
+        .map_err(|e| InstallError::Failed(format!("rename {}: {e}", path.display())))
+}
+
+pub fn install_sherpa_runtime(
+    manifest: &RuntimeManifest,
+    options: InstallOptions,
+    mut progress: impl FnMut(InstallProgress),
+) -> Result<PathBuf, InstallError> {
+    progress(InstallProgress::Starting);
+    check_cancel(&options.cancel)?;
+    let url = manifest.url.trim();
+    let expected = manifest.sha256.trim();
+    if url.is_empty() || expected.is_empty() {
+        return Err(InstallError::Failed(
+            "Speech runtime download is not configured".to_string(),
+        ));
+    }
+    let data = crate::persist::paths::data_dir();
+    let staging = crate::speech::sherpa_paths::lib_dir(&data).join("staging-runtime");
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)
+        .map_err(|e| InstallError::Failed(format!("create staging dir: {e}")))?;
+
+    let archive = staging.join("runtime.tar.bz2");
+    let result = (|| -> Result<PathBuf, InstallError> {
+        download(
+            url,
+            &archive,
+            Arc::clone(&options.download_limit_kbps),
+            &options.cancel,
+            &mut progress,
+        )?;
+        let actual = sha256_file_with_progress(&archive, &options.cancel, &mut progress)?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(InstallError::Failed(format!(
+                "Speech runtime hash mismatch (expected {expected}, got {actual})"
+            )));
+        }
+        extract_zip(&archive, &staging, &options.cancel, &mut progress)?;
+        let _ = std::fs::remove_file(&archive);
+        check_cancel(&options.cancel)?;
+        progress(InstallProgress::Finishing);
+
+        let Some(runtime) = find_dir_with_file(&staging, "sherpa-onnx-c-api.dll") else {
+            return Err(InstallError::Failed(
+                "Downloaded package does not contain a sherpa runtime".to_string(),
+            ));
+        };
+        let runtimes = crate::speech::sherpa_paths::runtimes_dir(&data);
+        std::fs::create_dir_all(&runtimes)
+            .map_err(|e| InstallError::Failed(format!("create runtimes dir: {e}")))?;
+        let version = manifest.version.trim();
+        let name = if version.is_empty() {
+            format!("runtime-{}", now_stamp())
+        } else {
+            format!("runtime-{version}")
+        };
+        let mut target = runtimes.join(&name);
+        let mut i = 1u32;
+        while target.exists() {
+            target = runtimes.join(format!("{name}-{i}"));
+            i += 1;
+        }
+        if runtime == staging {
+            std::fs::rename(&staging, &target)
+                .map_err(|e| InstallError::Failed(format!("install runtime: {e}")))?;
+        } else {
+            std::fs::create_dir_all(&target)
+                .map_err(|e| InstallError::Failed(format!("create target dir: {e}")))?;
+            copy_dir(&runtime, &target, &options.cancel)?;
+            let _ = std::fs::remove_dir_all(&staging);
+        }
+        if !crate::speech::sherpa_paths::validate_runtime_dir(&target) {
+            let _ = std::fs::remove_dir_all(&target);
+            return Err(InstallError::Failed(
+                "Installed files do not form a valid sherpa runtime".to_string(),
+            ));
+        }
+        write_text_file(
+            &crate::speech::sherpa_paths::current_runtime_file(&data),
+            &target.to_string_lossy(),
+        )?;
+        Ok(target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    result
+}
+
+pub fn install_sherpa_model(
+    manifest: &SherpaModelManifest,
+    options: InstallOptions,
+    mut progress: impl FnMut(InstallProgress),
+) -> Result<PathBuf, InstallError> {
+    progress(InstallProgress::Starting);
+    check_cancel(&options.cancel)?;
+    let id = manifest.id.trim();
+    if id.is_empty() {
+        return Err(InstallError::Failed(
+            "Speech model id is missing".to_string(),
+        ));
+    }
+    if manifest.files.is_empty() {
+        return Err(InstallError::Failed(
+            "Speech model has no files to download".to_string(),
+        ));
+    }
+    let data = crate::persist::paths::data_dir();
+    let staging = crate::speech::sherpa_paths::lib_dir(&data).join("staging-model");
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)
+        .map_err(|e| InstallError::Failed(format!("create staging dir: {e}")))?;
+    let result = (|| -> Result<PathBuf, InstallError> {
+        let total = manifest
+            .files
+            .iter()
+            .map(|f| f.size)
+            .try_fold(0u64, |a, s| a.checked_add(s));
+        let mut received = 0u64;
+        progress(InstallProgress::Downloading { received: 0, total });
+        for file in &manifest.files {
+            check_cancel(&options.cancel)?;
+            let name = file.name.trim().replace('\\', "/");
+            if name.is_empty() || name.starts_with('/') || name.contains("..") || name.contains('/')
+            {
+                return Err(InstallError::Failed(format!(
+                    "Unsafe file name in model manifest: {}",
+                    file.name
+                )));
+            }
+            let dest = staging.join(&name);
+            download(
+                file.url.trim(),
+                &dest,
+                Arc::clone(&options.download_limit_kbps),
+                &options.cancel,
+                &mut progress,
+            )?;
+            let actual = sha256_file_with_progress(&dest, &options.cancel, &mut progress)?;
+            let expected = file.sha256.trim();
+            if !expected.is_empty() && !actual.eq_ignore_ascii_case(expected) {
+                return Err(InstallError::Failed(format!(
+                    "Speech model hash mismatch for {} (expected {expected}, got {actual})",
+                    file.name
+                )));
+            }
+            received = received.saturating_add(
+                std::fs::metadata(&dest)
+                    .map(|m| m.len())
+                    .unwrap_or(file.size),
+            );
+            progress(InstallProgress::Downloading { received, total });
+        }
+        check_cancel(&options.cancel)?;
+        progress(InstallProgress::Finishing);
+
+        if crate::speech::sherpa_paths::find_model_files(&staging).is_none() {
+            return Err(InstallError::Failed(
+                "Downloaded files do not form a valid sherpa model".to_string(),
+            ));
+        }
+        let models = crate::speech::sherpa_paths::models_dir(&data);
+        std::fs::create_dir_all(&models)
+            .map_err(|e| InstallError::Failed(format!("create models dir: {e}")))?;
+        let target = models.join(id);
+        if target.exists() {
+            let _ = std::fs::remove_dir_all(&target);
+        }
+        std::fs::rename(&staging, &target)
+            .map_err(|e| InstallError::Failed(format!("install model: {e}")))?;
+        if crate::speech::sherpa_paths::find_model_files(&target).is_none() {
+            let _ = std::fs::remove_dir_all(&target);
+            return Err(InstallError::Failed(
+                "Installed files do not form a valid sherpa model".to_string(),
+            ));
+        }
+        let meta = serde_json::json!({
+            "id": manifest.id,
+            "language": manifest.language,
+            "license": manifest.license,
+            "source": manifest.source,
+            "files": manifest.files.iter().map(|f| &f.name).collect::<Vec<_>>(),
+        });
+        write_text_file(
+            &target.join("model.json"),
+            &serde_json::to_string_pretty(&meta).unwrap_or_default(),
+        )?;
+        write_text_file(
+            &crate::speech::sherpa_paths::current_model_file(&data),
+            &target.to_string_lossy(),
+        )?;
+        Ok(target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    result
 }

@@ -4,12 +4,11 @@
 //! the default input device via cpal, and feeds resampled float32 audio to an
 //! online transducer recognizer. Sherpa exposes 1-best results only (no n-best
 //! API), so finalized output maps to a one-item `ResultCandidates` list through
-//! the existing explicit-commit layer. Ranked alternatives stay Vosk-only
-//! until the benchmark decides (see `notes/work/onnx-pivot.md`).
+//! the existing explicit-commit layer (single candidate: sherpa exposes
+//! 1-best only; see `notes/work/onnx-pivot.md`).
 //!
-//! Capture/normalization/metering reuse `backend_vosk`'s engine-agnostic
-//! `AudioNormState`; only the final resample step (device rate to 16 kHz
-//! float32) is sherpa-specific.
+//! Capture/normalization/metering reuse the engine-agnostic `audio::AudioNormState`;
+//! only the final resample step (device rate to 16 kHz float32) is sherpa-specific.
 
 use crate::speech::audio;
 use crate::speech::sherpa_ffi::{SherpaApi, SherpaOnnxOnlineRecognizerConfig};
@@ -167,7 +166,7 @@ fn run(
     config.hotwords_score = 1.5;
     config.enable_endpoint = 1;
 
-    // Spike defaults for dictation; tune against Vosk candidate timing.
+    // Spike defaults for dictation; tune against live dictation feel.
     config.rule1_min_trailing_silence = 2.0;
     config.rule2_min_trailing_silence = 1.0;
     config.rule3_min_utterance_length = 20.0;
