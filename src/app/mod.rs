@@ -18,7 +18,6 @@ mod launcher;
 mod osk;
 mod popup;
 mod shell;
-mod speech;
 mod toast;
 mod update;
 #[cfg(debug_assertions)]
@@ -209,18 +208,6 @@ pub enum Message {
     },
     /// Circle/Esc or the Cancel row while an install/update is in flight.
     EngineInstallCancel,
-    /// Speech dictation runtime/model install finished or was cancelled.
-    SpeechInstallDone {
-        generation: u64,
-        outcome: crate::app::speech::SpeechInstallOutcome,
-    },
-    /// Live speech DLC install phase.
-    SpeechInstallProgress {
-        generation: u64,
-        progress: crate::speech::install::InstallProgress,
-    },
-    /// Cancel in-flight speech install.
-    SpeechInstallCancel,
     /// Live BrowserEngine install phase (download/verify/extract).
     #[cfg(feature = "cef-engine")]
     EngineInstallProgress {
@@ -433,8 +420,6 @@ impl Message {
             | Message::Osk(_)
             | Message::OskSpeech(_)
             | Message::EngineInstallDone { .. }
-            | Message::SpeechInstallDone { .. }
-            | Message::SpeechInstallProgress { .. }
             | Message::EngineInfoSize { .. }
             | Message::HomeProgressTick
             | Message::HomeControllerTick
@@ -527,7 +512,6 @@ impl Message {
                     .field("path", path.as_ref().map(|p| p.display().to_string())),
             ),
             Message::EngineInstallCancel => Some(input_trace("engine.install.cancel", "home")),
-            Message::SpeechInstallCancel => Some(input_trace("speech.install.cancel", "home")),
             #[cfg(debug_assertions)]
             Message::StressWindows(count) => {
                 Some(input_trace("debug.stress", "debug").field("count", *count))
@@ -590,8 +574,6 @@ impl Message {
             | Message::OskOpened(_)
             | Message::OskSpeech(_)
             | Message::EngineInstallDone { .. }
-            | Message::SpeechInstallDone { .. }
-            | Message::SpeechInstallProgress { .. }
             | Message::EngineInfoSize { .. }
             | Message::WindowSized(_, _)
             | Message::WindowShowNow(_)
@@ -620,7 +602,6 @@ impl Message {
             | Message::Configure(_)
             | Message::Home(_)
             | Message::EngineInstallCancel
-            | Message::SpeechInstallCancel
             | Message::Browser(_)
             | Message::Launcher(_)
             | Message::BrowserRawKey { .. }
@@ -861,9 +842,6 @@ pub struct App {
     /// Home-owned standalone install policy (download cap shared by every
     /// managed-app installer).
     install_policy: installs::AppInstallPolicy,
-    /// Speech dictation DLC install state.
-    speech_install_generation: u64,
-    speech_install_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Managed-app Home: installed/active apps and transition effects.
     home_apps: home::HomeApps,
     /// Monitor covered by the Launcher window (stage size for the view).
@@ -1322,8 +1300,6 @@ impl App {
             },
             osk: osk::SystemOsk::new(osk_slot),
             install_policy: installs::AppInstallPolicy::new(install_limit),
-            speech_install_generation: 0,
-            speech_install_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             home_apps: home::HomeApps::new(),
             launcher_monitor_cover: None,
             launcher_last_activity: Instant::now(),
@@ -2326,15 +2302,6 @@ impl App {
                 outcome,
             } => self.on_engine_install_done(generation, outcome),
             Message::EngineInstallCancel => self.cancel_engine_install(),
-            Message::SpeechInstallDone {
-                generation,
-                outcome,
-            } => self.on_speech_install_done(generation, outcome),
-            Message::SpeechInstallProgress {
-                generation,
-                progress,
-            } => self.on_speech_install_progress(generation, progress),
-            Message::SpeechInstallCancel => self.cancel_speech_install(),
             #[cfg(feature = "cef-engine")]
             Message::EngineInstallProgress {
                 generation,
