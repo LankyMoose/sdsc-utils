@@ -816,7 +816,8 @@ impl App {
             return self.commit_browser_url_edit();
         }
         self.browser.panel.start_url_edit();
-        self.request_osk_open(Box::new(BrowserUrlOskSession))
+        let session = BrowserUrlOskSession::with_history(&self.browser.panel.session);
+        self.request_osk_open(Box::new(session))
     }
 
     /// Commit the URL draft through the same navigate funnel as page links.

@@ -29,17 +29,22 @@ const MODEL_FEATURE_DIM: i32 = 80;
 /// ONNX Runtime threads for the recognizer (spike default; tune in benchmark).
 const NUM_THREADS: i32 = 2;
 
-pub fn start_sherpa(runtime_dir: PathBuf, model: SherpaModelFiles) -> (SpeechHandle, SpeechStream) {
+pub fn start_sherpa(
+    runtime_dir: PathBuf,
+    model: SherpaModelFiles,
+    hotwords: &[String],
+) -> (SpeechHandle, SpeechStream) {
     use iced::futures::channel::mpsc as iced_mpsc;
 
     let (event_tx, mut event_rx) = iced_mpsc::unbounded::<SpeechEvent>();
     let stop_flag = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop_flag);
+    let hotwords = hotwords.to_vec();
 
     let worker = std::thread::Builder::new()
         .name("sdsc-osk-sherpa".into())
         .spawn(move || {
-            if let Err(err) = run(event_tx.clone(), thread_stop, runtime_dir, model) {
+            if let Err(err) = run(event_tx.clone(), thread_stop, runtime_dir, model, hotwords) {
                 crate::platform::app_log::warn(format!("speech: sherpa worker error: {err}"));
                 let _ = event_tx.unbounded_send(SpeechEvent::Error(err));
             }
@@ -73,6 +78,7 @@ fn run(
     stop: Arc<AtomicBool>,
     runtime_dir: PathBuf,
     model: SherpaModelFiles,
+    hotwords: Vec<String>,
 ) -> Result<(), String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -97,7 +103,43 @@ fn run(
     let c_joiner = path_cstring(&model.joiner)?;
     let c_tokens = path_cstring(&model.tokens)?;
     let c_provider = CString::new("cpu").map_err(|e| e.to_string())?;
-    let c_decoding = CString::new("greedy_search").map_err(|e| e.to_string())?;
+
+    // Hotwords bias decoding toward contextual phrases (game titles, history
+    // domains). The model vocabulary is uppercase-only, so normalize here.
+    // Beam search is required for hotwords; greedy stays the default otherwise.
+    // hotwords_score is a spike default — tune against false boosts.
+    let hotword_lines = normalize_hotwords(&hotwords);
+    let mut c_hotwords_path: Option<CString> = None;
+    let mut decoding = "greedy_search";
+    if !hotword_lines.is_empty() {
+        let path = crate::persist::paths::data_dir().join("speech-hotwords.txt");
+        match std::fs::write(&path, hotword_lines.join("\n") + "\n") {
+            Ok(()) => {
+                crate::platform::app_log::info(format!(
+                    "speech: sherpa hotwords={} file={} decoding=modified_beam_search",
+                    hotword_lines.len(),
+                    path.display()
+                ));
+                match path_cstring(&path) {
+                    Ok(c) => {
+                        c_hotwords_path = Some(c);
+                        decoding = "modified_beam_search";
+                    }
+                    Err(err) => {
+                        crate::platform::app_log::warn(format!(
+                            "speech: hotwords path invalid, falling back to greedy: {err}"
+                        ));
+                    }
+                }
+            }
+            Err(err) => {
+                crate::platform::app_log::warn(format!(
+                    "speech: hotwords write failed, falling back to greedy: {err}"
+                ));
+            }
+        }
+    }
+    let c_decoding = CString::new(decoding).map_err(|e| e.to_string())?;
     let _keepalive = [
         &c_encoder,
         &c_decoder,
@@ -118,7 +160,13 @@ fn run(
     config.model_config.provider = c_provider.as_ptr();
     config.decoding_method = c_decoding.as_ptr();
     config.max_active_paths = 4;
+    config.hotwords_file = c_hotwords_path
+        .as_ref()
+        .map(|c| c.as_ptr())
+        .unwrap_or(std::ptr::null());
+    config.hotwords_score = 1.5;
     config.enable_endpoint = 1;
+
     // Spike defaults for dictation; tune against Vosk candidate timing.
     config.rule1_min_trailing_silence = 2.0;
     config.rule2_min_trailing_silence = 1.0;
@@ -320,6 +368,21 @@ impl Drop for SherpaSession {
 fn path_cstring(path: &std::path::Path) -> Result<CString, String> {
     CString::new(path.to_string_lossy().as_bytes())
         .map_err(|_| format!("invalid path: {}", path.display()))
+}
+
+/// Normalize hotwords for the recognizer: trim, uppercase (the model
+/// vocabulary is uppercase-only), drop empties and duplicates.
+fn normalize_hotwords(hotwords: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for h in hotwords {
+        let h = h.trim().to_uppercase();
+        if h.is_empty() || !seen.insert(h.clone()) {
+            continue;
+        }
+        out.push(h);
+    }
+    out
 }
 
 fn read_result_text(
@@ -542,6 +605,17 @@ mod tests {
     fn resample_rejects_empty_and_zero_rate() {
         assert!(resample_i16_to_f32_16k(&[], 48_000).is_empty());
         assert!(resample_i16_to_f32_16k(&[1, 2, 3], 0).is_empty());
+    }
+
+    #[test]
+    fn normalize_hotwords_uppercases_and_dedupes() {
+        let out = normalize_hotwords(&[
+            "Elden Ring".to_string(),
+            "  google dot com  ".to_string(),
+            "".to_string(),
+            "ELDEN RING".to_string(),
+        ]);
+        assert_eq!(out, vec!["ELDEN RING", "GOOGLE DOT COM"]);
     }
 
     #[test]

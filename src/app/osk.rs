@@ -19,6 +19,12 @@ use super::{App, Message};
 /// it. Implementations live with the consumer, not in the OSK.
 pub(crate) trait OskSession {
     fn label(&self) -> &'static str;
+    /// Input-method context: field kind plus STT hotwords. Defaults to a
+    /// plain text field with no hotwords; sessions with richer context
+    /// (URL bar history, game titles) override this.
+    fn context(&self) -> OskContext {
+        OskContext::plain()
+    }
     fn insert_text(&mut self, app: &mut App, text: &str) -> Task<Message>;
     fn backspace(&mut self, app: &mut App) -> Task<Message>;
     fn enter(&mut self, app: &mut App) -> Task<Message>;
@@ -31,6 +37,40 @@ pub(crate) trait OskSession {
     /// Escape-key close reason. URL editing uses cancel semantics.
     fn keyboard_close_reason(&self, _app: &App, _escape: bool) -> &'static str {
         "keyboard"
+    }
+}
+
+/// Input-method context supplied when the OSK opens. Carries the field kind
+/// for future per-kind behavior plus STT hotwords (contextual bias phrases
+/// like history domains or game titles). Hotwords are advisory only: the
+/// backend degrades to plain recognition when the list is empty.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct OskContext {
+    pub kind: OskFieldKind,
+    pub hotwords: Vec<String>,
+}
+
+impl OskContext {
+    pub fn plain() -> Self {
+        Self::default()
+    }
+}
+
+/// What kind of text the host field expects. Drives future per-kind OSK
+/// behavior; today it is recorded on open and traced for diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum OskFieldKind {
+    #[default]
+    Text,
+    Url,
+}
+
+impl OskFieldKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Url => "url",
+        }
     }
 }
 
@@ -51,6 +91,8 @@ pub struct SystemOsk {
     pub speech: Option<crate::speech::SpeechHandle>,
     /// Offline completion lexicon for the suggestion strip. No mic, no model.
     pub predictor: crate::predict::Predictor,
+    /// Input-method context of the open session (field kind + STT hotwords).
+    pub context: OskContext,
 }
 
 impl SystemOsk {
@@ -65,6 +107,7 @@ impl SystemOsk {
             nav_epoch: 0,
             speech: None,
             predictor: crate::predict::Predictor::new(),
+            context: OskContext::plain(),
         }
     }
 }
@@ -77,6 +120,7 @@ impl App {
         // Library words change with scans, edits, and launches; refresh the
         // predictor overlay on every open so completions track the catalog.
         self.refresh_predict_overlay();
+        self.osk.context = session.context();
         if self.osk.state.open {
             if self.osk.state.host_label != label {
                 let _ = self.stop_osk_dictation("target_change");
@@ -92,6 +136,8 @@ impl App {
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.open")
             .field("target", label)
             .field("mode", "qwerty")
+            .field("kind", self.osk.context.kind.as_str())
+            .field("hotwords", self.osk.context.hotwords.len() as i64)
             .emit();
         if self.osk.window.is_some() {
             return self.show_osk_window();
@@ -158,6 +204,7 @@ impl App {
         let target = self.osk.state.host_label;
         let _ = self.stop_osk_dictation("osk_close");
         self.osk.state.close();
+        self.osk.context = OskContext::plain();
         self.osk.nav_epoch = self.osk.nav_epoch.wrapping_add(1);
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.close")
             .field("reason", reason)
@@ -187,6 +234,7 @@ impl App {
             self.osk.pending_show = false;
             self.osk.session = None;
             self.osk.state.close();
+            self.osk.context = OskContext::plain();
             self.osk.nav_epoch = self.osk.nav_epoch.wrapping_add(1);
         }
         Task::none()
@@ -666,13 +714,15 @@ impl App {
         .field("target", self.osk.state.host_label)
         .emit();
 
-        let (handle, stream) = crate::speech::start();
+        let hotwords = self.osk.context.hotwords.clone();
+        let (handle, stream) = crate::speech::start(&hotwords);
         self.osk.speech = Some(handle);
         crate::platform::trace::event(
             crate::platform::trace::Lane::Platform,
             "osk.dictation.start",
         )
         .field("target", self.osk.state.host_label)
+        .field("hotwords", hotwords.len() as i64)
         .emit();
         Task::run(stream, Message::OskSpeech)
     }

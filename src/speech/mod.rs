@@ -74,17 +74,18 @@ impl Drop for SpeechHandle {
 /// Boxed speech event stream.
 pub type SpeechStream = Pin<Box<dyn Stream<Item = SpeechEvent> + Send>>;
 
-/// Start dictation. Returns a handle to stop it and a stream of events.
-/// The stream ends after `Stopped` or a terminal error.
-pub fn start() -> (SpeechHandle, SpeechStream) {
+/// Start dictation with contextual hotwords for recognition biasing.
+/// Empty hotwords means plain recognition. Returns a handle to stop it and a
+/// stream of events. The stream ends after `Stopped` or a terminal error.
+pub fn start(hotwords: &[String]) -> (SpeechHandle, SpeechStream) {
     #[cfg(debug_assertions)]
     if let Some(mock) = mock_from_env() {
         return mock;
     }
-    start_real()
+    start_real(hotwords)
 }
 
-fn start_real() -> (SpeechHandle, SpeechStream) {
+fn start_real(hotwords: &[String]) -> (SpeechHandle, SpeechStream) {
     let runtime = match sherpa_paths::resolve_runtime_dir() {
         Ok(dir) => dir,
         Err(err) => {
@@ -100,11 +101,12 @@ fn start_real() -> (SpeechHandle, SpeechStream) {
         }
     };
     crate::platform::app_log::info(format!(
-        "speech: starting sherpa runtime={} model={}",
+        "speech: starting sherpa runtime={} model={} hotwords={}",
         runtime.display(),
-        model.dir.display()
+        model.dir.display(),
+        hotwords.len(),
     ));
-    backend_sherpa::start_sherpa(runtime, model)
+    backend_sherpa::start_sherpa(runtime, model, hotwords)
 }
 
 #[cfg(debug_assertions)]
