@@ -1,9 +1,13 @@
 name: CI
 
+# GitHub CI runs only when cutting a release (tags) or on manual dispatch.
+# Day-to-day verification is local: the pre-push hook runs scripts/ci.sh,
+# so pushes and PRs never spend GitHub minutes.
 on:
   push:
-    branches: [main, master]
-  pull_request:
+    tags:
+      - "v*"
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
