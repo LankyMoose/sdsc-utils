@@ -27,7 +27,7 @@ pub(crate) enum FaceButton {
 }
 
 impl FaceButton {
-    fn svg(self) -> &'static str {
+    pub(crate) fn svg(self) -> &'static str {
         match self {
             Self::Cross => svg_icon::FACE_CROSS_SVG,
             Self::Circle => svg_icon::FACE_CIRCLE_SVG,

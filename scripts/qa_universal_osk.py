@@ -42,6 +42,8 @@ def write_plan(session: Path) -> None:
         {"app": "launcher", "action": "home.move_x", "params": {"delta": 1}},
         {"app": "launcher", "action": "home.move_x", "params": {"delta": 1}},
         {"app": "launcher", "action": "home.activate", "params": {}},
+        # Esc is the initial focus; step Right onto Q, then type it thrice.
+        {"app": "browser", "action": "pad.dir", "params": {"dir": "right"}},
         # Pad taps stay on the browser app so they dispatch; the replay
         # auto-open puts the Browser behind the topmost overlay (harmless).
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},

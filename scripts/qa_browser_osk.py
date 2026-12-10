@@ -94,7 +94,8 @@ def run(exe: Path, root: Path, page: Path, keep: bool) -> tuple[bool, str]:
         # second Cross activates the focused Keyboard method.
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
-        # Focus starts on Q; Cross types it.
+        # Esc is the initial focus; Right steps onto Q, Cross types it.
+        {"app": "browser", "action": "pad.dir", "params": {"dir": "right"}},
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
         # Move right Q -> W and type W.
         {"app": "browser", "action": "pad.dir", "params": {"dir": "right"}},
@@ -102,17 +103,15 @@ def run(exe: Path, root: Path, page: Path, keep: bool) -> tuple[bool, str]:
         # Move down W -> S and type S.
         {"app": "browser", "action": "pad.dir", "params": {"dir": "down"}},
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
-        # Triangle backspaces the S.
+        # Square backspaces the S (Triangle is Space now).
+        {"app": "browser", "action": "pad.tap", "params": {"button": "square"}},
+        # Layer toggle is L2 now: the S slot is '#'. Then back to alpha.
+        {"app": "browser", "action": "pad.tap", "params": {"button": "l2"}},
+        {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
+        {"app": "browser", "action": "pad.tap", "params": {"button": "l2"}},
+        {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
+        # Triangle is Space now (global).
         {"app": "browser", "action": "pad.tap", "params": {"button": "triangle"}},
-        # Symbols: the S slot is '/'. Then back to alpha and type S again.
-        {"app": "browser", "action": "pad.tap", "params": {"button": "square"}},
-        {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
-        {"app": "browser", "action": "pad.tap", "params": {"button": "square"}},
-        {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
-        # Control row, same column: pass X, then Space. Options is Enter.
-        {"app": "browser", "action": "pad.dir", "params": {"dir": "down"}},
-        {"app": "browser", "action": "pad.dir", "params": {"dir": "down"}},
-        {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "browser", "action": "pad.tap", "params": {"button": "options"}},
         # Real keyboard closes the OSK, then hands 'a' to the page field.
         {"app": "browser", "action": "key", "params": {"key": "a"}},
@@ -123,7 +122,7 @@ def run(exe: Path, root: Path, page: Path, keep: bool) -> tuple[bool, str]:
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "browser", "action": "key", "params": {"key": "escape"}},
     ]
-    expected = "qw/s a"
+    expected = "qw#s a"
     write_plan(session, actions)
     replay_root = Path(tempfile.gettempdir()) / "sdsc-replay"
     prefix = session.name

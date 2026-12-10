@@ -59,9 +59,11 @@ def main() -> int:
             "params": {"target": r"C:\Windows\notepad.exe", "title": ""},
         },
         # Cross on focused Title opens the chooser; Cross again activates the
-        # keyboard. Type "qa": Q is the initial focus, then Down moves to A.
+        # keyboard. Type "qa": Esc is initial focus, Right steps to Q, then
+        # Down moves to A.
         {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
+        {"app": "launcher", "action": "pad.dir", "params": {"dir": "right"}},
         {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "launcher", "action": "pad.dir", "params": {"dir": "down"}},
         {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
@@ -72,10 +74,10 @@ def main() -> int:
         {"app": "launcher", "action": "pad.dir", "params": {"dir": "down"}},
         {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
-        # X: focus Q -> A (down) -> Z (down) -> X (right).
-        {"app": "launcher", "action": "pad.dir", "params": {"dir": "down"}},
-        {"app": "launcher", "action": "pad.dir", "params": {"dir": "down"}},
+        # X: Esc -> Q (right) -> A (down) -> X (down, same column).
         {"app": "launcher", "action": "pad.dir", "params": {"dir": "right"}},
+        {"app": "launcher", "action": "pad.dir", "params": {"dir": "down"}},
+        {"app": "launcher", "action": "pad.dir", "params": {"dir": "down"}},
         {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
         # Options is Enter: commit the OSK text into the form, then save.
         {"app": "launcher", "action": "pad.tap", "params": {"button": "options"}},

@@ -60,24 +60,40 @@ impl crate::app::data_input::DataInputSession for LauncherManualDataInputSession
     }
 
     fn insert_text(&mut self, app: &mut App, text: &str) -> Task<Message> {
+        // Insert at the overlay caret so `<` `>` edits land in order.
+        let caret = app.data_input.state.keyboard.caret;
         if let Some(draft) = app.launcher_state.manual_add.as_mut() {
-            match self.field {
-                launcher_view::ManualField::Title => draft.title.push_str(text),
-                launcher_view::ManualField::Args => draft.args.push_str(text),
-            }
+            let target = match self.field {
+                launcher_view::ManualField::Title => &mut draft.title,
+                launcher_view::ManualField::Args => &mut draft.args,
+            };
+            let at = target
+                .char_indices()
+                .nth(caret)
+                .map(|(i, _)| i)
+                .unwrap_or(target.len());
+            target.insert_str(at, text);
         }
         Task::none()
     }
 
     fn backspace(&mut self, app: &mut App) -> Task<Message> {
+        let caret = app.data_input.state.keyboard.caret;
+        if caret == 0 {
+            return Task::none();
+        }
         if let Some(draft) = app.launcher_state.manual_add.as_mut() {
-            match self.field {
-                launcher_view::ManualField::Title => {
-                    draft.title.pop();
-                }
-                launcher_view::ManualField::Args => {
-                    draft.args.pop();
-                }
+            let target = match self.field {
+                launcher_view::ManualField::Title => &mut draft.title,
+                launcher_view::ManualField::Args => &mut draft.args,
+            };
+            let at = target
+                .char_indices()
+                .nth(caret)
+                .map(|(i, _)| i)
+                .unwrap_or(target.len());
+            if let Some(start) = target[..at].char_indices().last().map(|(i, _)| i) {
+                target.drain(start..at);
             }
         }
         Task::none()
@@ -101,7 +117,12 @@ fn launcher_tap_action(actions: &[PadAction]) -> Option<(PadId, NavAction)> {
             PadButton::Triangle => NavAction::ToggleEdit,
             PadButton::Options => NavAction::ToggleSettings,
             PadButton::Create => NavAction::ToggleControllers,
-            PadButton::L1 | PadButton::R1 | PadButton::L3 | PadButton::R3 => return None,
+            PadButton::L1
+            | PadButton::R1
+            | PadButton::L3
+            | PadButton::R3
+            | PadButton::L2
+            | PadButton::R2 => return None,
         };
         Some((action.pad.clone(), nav))
     })
@@ -692,6 +713,12 @@ impl App {
                     Some("square") => PadButton::Square,
                     Some("triangle") => PadButton::Triangle,
                     Some("options") => PadButton::Options,
+                    Some("l1") => PadButton::L1,
+                    Some("r1") => PadButton::R1,
+                    Some("l2") => PadButton::L2,
+                    Some("r2") => PadButton::R2,
+                    Some("l3") => PadButton::L3,
+                    Some("r3") => PadButton::R3,
                     _ => return Task::none(),
                 };
                 self.replay_pad_tap(button)

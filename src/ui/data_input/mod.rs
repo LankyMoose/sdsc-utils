@@ -22,6 +22,7 @@ pub const LABEL_LAUNCHER_MANUAL_ARGS: &str = "Shortcut arguments";
 pub const LABEL_UNIVERSAL: &str = "System input";
 
 use crate::domain::pad::{NavAction, PadId};
+use crate::ui::face::FaceButton;
 use crate::ui::{svg_icon, theme};
 use iced::widget::{button, column, container, row, space, svg, text};
 use iced::{Alignment, Element, Fill, Length};
@@ -147,10 +148,17 @@ pub struct KeyboardState {
     /// Rolling buffer of committed text for prefix extraction.
     /// Approximate: host edits outside the overlay are not tracked.
     pub typed_context: String,
+    /// Caret index into `typed_context` (char position, 0..=len). Typing
+    /// inserts here; Backspace deletes before it; L1/R1 (and the on-screen
+    /// `<` `>` keys) move it.
+    pub caret: usize,
     /// Current word completions for the trailing prefix.
     pub suggestions: Vec<String>,
     /// Strip focus index. `None` means the QWERTY grid owns focus.
     pub suggest_focus: Option<usize>,
+    /// One-shot caps: the next committed letter types uppercase, then this
+    /// clears. Toggled from the Shift key; only character commits consume it.
+    pub shift_armed: bool,
 }
 
 impl KeyboardState {
@@ -161,13 +169,53 @@ impl KeyboardState {
     pub fn reset(&mut self) {
         self.qwerty.reset();
         self.typed_context.clear();
+        self.caret = 0;
         self.suggestions.clear();
         self.suggest_focus = None;
+        self.shift_armed = false;
     }
 
-    /// Record committed text for prefix extraction.
+    /// Byte index of the caret for `String` splicing.
+    fn caret_bytes(&self) -> usize {
+        self.typed_context
+            .char_indices()
+            .nth(self.caret)
+            .map(|(i, _)| i)
+            .unwrap_or(self.typed_context.len())
+    }
+
+    /// Clamp a stale caret after external edits.
+    fn clamp_caret(&mut self) {
+        let len = self.typed_context.chars().count();
+        self.caret = self.caret.min(len);
+    }
+
+    pub fn move_caret_left(&mut self) {
+        self.caret = self.caret.saturating_sub(1);
+    }
+
+    pub fn move_caret_right(&mut self) {
+        let len = self.typed_context.chars().count();
+        self.caret = (self.caret + 1).min(len);
+    }
+
+    /// Apply one-shot caps to a typed character, consuming the arm. Only
+    /// ASCII lowercase letters are affected, so symbols and spaces never
+    /// eat a pending shift.
+    pub fn apply_shift(&mut self, ch: char) -> char {
+        if self.shift_armed && ch.is_ascii_lowercase() {
+            self.shift_armed = false;
+            ch.to_ascii_uppercase()
+        } else {
+            ch
+        }
+    }
+
+    /// Record committed text for prefix extraction, inserting at the caret.
     pub fn push_typed(&mut self, text: &str) {
-        self.typed_context.push_str(text);
+        let at = self.caret_bytes();
+        self.typed_context.insert_str(at, text);
+        self.caret += text.chars().count();
         let excess = self
             .typed_context
             .chars()
@@ -181,17 +229,38 @@ impl KeyboardState {
                 .map(|(i, _)| i)
                 .unwrap_or(0);
             self.typed_context.drain(..cut);
+            self.caret = self.caret.saturating_sub(excess);
         }
+        self.clamp_caret();
     }
 
-    /// Remove the last committed char (Backspace mirroring).
+    /// Remove the char before the caret (Backspace mirroring).
     pub fn pop_typed(&mut self) {
-        self.typed_context.pop();
+        if self.caret == 0 {
+            return;
+        }
+        let at = self.caret_bytes();
+        // Find the start of the char ending at `at`.
+        let prev_start = self.typed_context[..at]
+            .char_indices()
+            .last()
+            .map(|(i, _)| i);
+        if let Some(start) = prev_start {
+            self.typed_context.drain(start..at);
+            self.caret -= 1;
+        }
+        self.clamp_caret();
     }
 
-    /// Current word prefix: text after the last space/newline.
+    /// Current word prefix: text after the last space/newline before the caret.
     pub fn current_prefix(&self) -> &str {
-        let s = self.typed_context.as_str();
+        let at = self
+            .typed_context
+            .char_indices()
+            .nth(self.caret)
+            .map(|(i, _)| i)
+            .unwrap_or(self.typed_context.len());
+        let s = &self.typed_context[..at];
         let idx = s.rfind([' ', '\n']).map(|i| i + 1).unwrap_or(0);
         &s[idx..]
     }
@@ -348,10 +417,25 @@ impl Default for DataInputState {
 }
 
 /// Full-window overlay root: transparent around a bottom-centered input card.
-/// Keys are static (non-interactive); the pad session drives state.
+/// Keys are static (non-interactive); the pad session drives state. The
+/// keyboard view has no header row — just buffer, suggestions, grid.
 pub fn view(state: &DataInputState) -> Element<'static, DataInputMessage> {
     if !state.open {
         return space().into();
+    }
+    // Keyboard: buffer + suggestions + grid only (no header real estate).
+    if state.mode == DataInputMode::Keyboard {
+        let card = container(keyboard_body(state))
+            .padding(12)
+            .width(Fill)
+            .max_width(900.0)
+            .style(theme::menu_panel);
+        let centered = container(card).width(Fill).center_x(Fill);
+        return container(column![space().height(Fill), centered])
+            .padding([0, 20])
+            .width(Fill)
+            .height(Fill)
+            .into();
     }
     let mode_label = match state.mode {
         DataInputMode::ModeSelect => "Input method",
@@ -387,30 +471,8 @@ pub fn view(state: &DataInputState) -> Element<'static, DataInputMessage> {
         DataInputMode::Dictation => dictation::body(&state.dictation),
     };
 
-    let hint = match state.mode {
-        DataInputMode::ModeSelect => "D-pad Select · Cross Open · Circle Close",
-        DataInputMode::Keyboard if state.keyboard.suggest_focus.is_some() => {
-            "D-pad Select · Cross Insert · Down Back to keys"
-        }
-        DataInputMode::Keyboard if state.keyboard.suggestions.is_empty() => {
-            if state.entry_preset.is_some() {
-                "D-pad Move · Cross Type · Options Done (copy + paste) · Circle Cancel"
-            } else {
-                "D-pad Move · Cross Select · Triangle Bksp · Square Symbols · Options Enter · Circle Back"
-            }
-        }
-        DataInputMode::Keyboard => {
-            if state.entry_preset.is_some() {
-                "Up Suggest · D-pad Move · Cross Type · Options Done (copy + paste) · Circle Cancel"
-            } else {
-                "Up Suggest · D-pad Move · Cross Select · Triangle Bksp · Square Symbols · Options Enter · Circle Back"
-            }
-        }
-        DataInputMode::Dictation => dictation::hint(&state.dictation.phase),
-    };
-
     let card = container(
-        column![header, body, text(hint).size(11.0).color(theme::DIM)]
+        column![header, body]
             .spacing(6)
             .width(Fill)
             .align_x(Alignment::Center),
@@ -492,44 +554,59 @@ fn keyboard_body(state: &DataInputState) -> Element<'static, DataInputMessage> {
     body_col.into()
 }
 
-/// Visible tail of the committed buffer for the text field: most recent
-/// chars only, so the field stays one line. The universal draft and the
-/// predictor context are the same buffer.
-fn buffer_tail(buffer: &str) -> String {
+/// Visible tail of the committed buffer for the text field, with the caret
+/// (`|`) at the caret position. Long buffers show a 64-char window around
+/// the caret so mid-buffer edits stay visible.
+fn buffer_window(buffer: &str, caret: usize) -> (String, String) {
     const SHOWN: usize = 64;
-    let count = buffer.chars().count();
-    if count > SHOWN {
-        format!(
-            "…{}",
-            buffer.chars().skip(count - SHOWN).collect::<String>()
-        )
-    } else {
-        buffer.to_string()
+    let chars: Vec<char> = buffer.chars().collect();
+    let len = chars.len();
+    let caret = caret.min(len);
+    if len <= SHOWN {
+        return (
+            chars[..caret].iter().collect(),
+            chars[caret..].iter().collect(),
+        );
     }
+    let start = (caret.saturating_sub(SHOWN / 2)).min(len - SHOWN);
+    let end = start + SHOWN;
+    let mut before: String = chars[start..caret].iter().collect();
+    let after: String = chars[caret..end].iter().collect();
+    if start > 0 {
+        before = format!("…{before}");
+    }
+    // Trailing ellipsis is implied by the field edge; keep the window exact.
+    (before, after)
 }
 
 /// Confirm key label: universal sessions copy + close + auto-paste ("Done"),
-/// field sessions submit to the host ("Enter").
+/// field sessions submit to the host ("Enter"). The keycap shows the menu
+/// icon; the label is the accessible fallback.
 fn enter_label(universal: bool) -> &'static str {
     if universal { "Done" } else { "Enter" }
 }
 
 fn buffer_field(keyboard: &KeyboardState) -> Element<'static, DataInputMessage> {
-    let shown = buffer_tail(keyboard.typed_context.as_str());
-    let content: Element<'static, DataInputMessage> = if shown.is_empty() {
-        text("Type with the D-pad…")
+    if keyboard.typed_context.is_empty() {
+        let content: Element<'static, DataInputMessage> = text("Type with the D-pad…")
             .size(16.0)
             .color(theme::DIM)
-            .into()
-    } else {
-        row![
-            text(shown).size(16.0).color(theme::INK),
-            text("|").size(16.0).color(theme::ACCENT),
-        ]
-        .spacing(2)
-        .align_y(Alignment::Center)
-        .into()
-    };
+            .into();
+        return container(content)
+            .padding([10, 12])
+            .width(Fill)
+            .style(|_| buffer_field_style())
+            .into();
+    }
+    let (before, after) = buffer_window(keyboard.typed_context.as_str(), keyboard.caret);
+    let content: Element<'static, DataInputMessage> = row![
+        text(before).size(16.0).color(theme::INK),
+        text("|").size(16.0).color(theme::ACCENT),
+        text(after).size(16.0).color(theme::INK),
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center)
+    .into();
     container(content)
         .padding([10, 12])
         .width(Fill)
@@ -553,25 +630,67 @@ fn buffer_field_style() -> container::Style {
 }
 
 fn qwerty_body(keyboard: &KeyboardState, universal: bool) -> Element<'static, DataInputMessage> {
-    let mut rows = column![].spacing(4).width(Fill);
+    // Normalized 12-column grid: rows 0/1 span it exactly with single-wide
+    // keys; short rows are visually centered with gap spacers (focus order
+    // stays flat row-major). Bottom row is Layer + wide Space + caret pair.
+    const CELL: f32 = 68.0;
+    const GAP: f32 = 4.0;
+    fn width(cells: usize) -> Length {
+        Length::Fixed(CELL * cells as f32 + GAP * (cells as f32 - 1.0).max(0.0))
+    }
+    let mut rows = column![].spacing(GAP).width(Fill);
     let mut flat = 0;
-    for key_row in keyboard.qwerty.rows() {
-        let mut line = row![].spacing(4).width(Fill);
-        for key in *key_row {
+    for (r, key_row) in keyboard.qwerty.rows().iter().enumerate() {
+        let total: usize = (0..key_row.len())
+            .map(|i| keyboard.qwerty.key_span(r, i))
+            .sum();
+        let gap = crate::ui::data_input::qwerty::GRID_COLS.saturating_sub(total);
+        let leading = gap.div_ceil(2).min(gap);
+        let trailing = gap.saturating_sub(leading);
+        let mut line = row![].spacing(GAP).width(Fill);
+        if leading > 0 {
+            line = line.push(space().width(width(leading)));
+        }
+        for (i, key) in key_row.iter().enumerate() {
             let focused = flat == keyboard.qwerty.focus;
+            let armed_shift = matches!(key, DataInputKey::Shift) && keyboard.shift_armed;
             let label = if *key == DataInputKey::Enter {
                 enter_label(universal).to_string()
             } else {
                 key.label(keyboard.qwerty.layer)
             };
-            line = line.push(keycap(&label, focused, Length::Fill));
+            let icon = key.icon();
+            let badge = match key {
+                DataInputKey::Esc => Some(KeyBadge::Face(FaceButton::Circle)),
+                DataInputKey::Backspace => Some(KeyBadge::Face(FaceButton::Square)),
+                DataInputKey::Shift => Some(KeyBadge::Text("L3")),
+                DataInputKey::Enter => Some(KeyBadge::Options),
+                DataInputKey::Layer => Some(KeyBadge::Text("L2")),
+                DataInputKey::Space => Some(KeyBadge::Face(FaceButton::Triangle)),
+                DataInputKey::CaretLeft => Some(KeyBadge::Text("L1")),
+                DataInputKey::CaretRight => Some(KeyBadge::Text("R1")),
+                _ => None,
+            };
+            line = line.push(keycap(
+                &label,
+                icon,
+                focused || armed_shift,
+                width(keyboard.qwerty.key_span(r, i)),
+                badge,
+            ));
             flat += 1;
+        }
+        if trailing > 0 {
+            line = line.push(space().width(width(trailing)));
         }
         rows = rows.push(line);
     }
     container(rows).width(Fill).max_width(900.0).into()
 }
 
+/// Pad-button footer shared by every overlay mode: face-glyph clusters like
+/// the Launcher/Home footers instead of a text-only hint string. The
+/// Options button has no face glyph; it renders as a ringed "≡".
 fn suggestion_row(keyboard: &KeyboardState) -> Element<'static, DataInputMessage> {
     let mut line = row![].spacing(8).width(Fill).align_y(Alignment::Center);
     for (idx, word) in keyboard.suggestions.iter().enumerate() {
@@ -624,20 +743,65 @@ pub(crate) fn candidate_row_style(selected: bool) -> container::Style {
 
 fn keycap(
     label: &str,
+    icon: Option<&'static str>,
     active: bool,
     width: impl Into<Length>,
+    badge: Option<KeyBadge>,
 ) -> Element<'static, DataInputMessage> {
-    // Static key: no on_press handler (keys are not mouse-clickable).
-    button(text(label.to_string()).size(15.0).color(if active {
-        theme::BASE_BG
-    } else {
-        theme::INK
-    }))
-    .padding([7, 10])
-    .height(Length::Fixed(40.0))
-    .width(width.into())
-    .style(theme::chip(active))
-    .into()
+    // Static key: no on_press handler (keys are not mouse-clickable). The
+    // top strip holds the pad binding badge top-right on its own row, so it
+    // never overlaps the centered indicator below it. Special keys show a
+    // Lucide icon as the indicator; the rest show text.
+    let ink = if active { theme::BASE_BG } else { theme::INK };
+    let glyph: Element<'static, DataInputMessage> = match badge {
+        None => space().width(Length::Shrink).height(Length::Shrink).into(),
+        Some(KeyBadge::Face(face)) => svg(svg::Handle::from_memory(face.svg().as_bytes()))
+            .width(Length::Fixed(13.0))
+            .height(Length::Fixed(13.0))
+            .into(),
+        Some(KeyBadge::Options) => svg(svg::Handle::from_memory(svg_icon::OPTIONS_SVG.as_bytes()))
+            .width(Length::Fixed(14.0))
+            .height(Length::Fixed(14.0))
+            .into(),
+        Some(KeyBadge::Text(t)) => text(t).size(11.0).color(ink).into(),
+    };
+    let strip = row![space().width(Fill), glyph]
+        .width(Fill)
+        .height(Length::Fixed(14.0))
+        .align_y(Alignment::Center);
+    let face: Element<'static, DataInputMessage> = match icon {
+        Some(svg_data) => container(
+            svg(svg::Handle::from_memory(svg_data.as_bytes()))
+                .width(Length::Fixed(20.0))
+                .height(Length::Fixed(20.0))
+                .style(move |_theme, _status| svg::Style { color: Some(ink) }),
+        )
+        .width(Fill)
+        .height(Fill)
+        .center_x(Fill)
+        .center_y(Fill)
+        .into(),
+        None => container(text(label.to_string()).size(15.0).color(ink))
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+            .into(),
+    };
+    button(column![strip, face].spacing(0))
+        .padding([3, 10])
+        .height(Length::Fixed(48.0))
+        .width(width.into())
+        .style(theme::chip(active))
+        .into()
+}
+
+/// Pad-button badge drawn on the keycap bound to that button.
+#[derive(Clone, Copy)]
+enum KeyBadge {
+    Face(FaceButton),
+    Options,
+    Text(&'static str),
 }
 
 /// Cheap placeholder for the warm-but-closed overlay window.
@@ -662,12 +826,14 @@ mod tests {
         assert!(state.open);
         assert_eq!(state.host_label, "Browser page");
         assert_eq!(state.mode, DataInputMode::Keyboard);
+        // Esc sits at index 0; Right steps onto Q.
+        assert_eq!(state.keyboard.key(), DataInputKey::Esc);
         state.keyboard.move_focus(Dir::Right);
-        assert_eq!(state.keyboard.key(), DataInputKey::Char('w'));
+        assert_eq!(state.keyboard.key(), DataInputKey::Char('q'));
         state.close();
         assert!(!state.open);
         assert_eq!(state.host_label, "");
-        assert_eq!(state.keyboard.key(), DataInputKey::Char('q'));
+        assert_eq!(state.keyboard.key(), DataInputKey::Esc);
     }
 
     #[test]
@@ -699,10 +865,10 @@ mod tests {
         let mut state = DataInputState::new();
         state.open("Browser page", Some(DataInputMethod::Keyboard));
         state.keyboard.move_focus(Dir::Down);
-        assert_eq!(state.keyboard.key(), DataInputKey::Char('a'));
+        assert_eq!(state.keyboard.key(), DataInputKey::Shift);
         state.keyboard.toggle_layer();
         assert_eq!(state.keyboard.layer(), Layer::Symbol);
-        assert_eq!(state.keyboard.key(), DataInputKey::Char('-'));
+        assert_eq!(state.keyboard.key(), DataInputKey::Char('!'));
         assert!(state.keyboard.qwerty.focus < state.keyboard.qwerty.key_count());
     }
 
@@ -718,6 +884,21 @@ mod tests {
     }
 
     #[test]
+    fn shift_arms_once_then_consumes_on_letter() {
+        let mut keyboard = KeyboardState::new();
+        assert!(!keyboard.shift_armed);
+        keyboard.shift_armed = true;
+        assert_eq!(keyboard.apply_shift('h'), 'H');
+        assert!(!keyboard.shift_armed);
+        // Non-letters never consume a pending shift.
+        keyboard.shift_armed = true;
+        assert_eq!(keyboard.apply_shift(' '), ' ');
+        assert!(keyboard.shift_armed);
+        keyboard.reset();
+        assert!(!keyboard.shift_armed);
+    }
+
+    #[test]
     fn entry_preset_tracks_direct_vs_chooser_open() {
         let mut state = DataInputState::new();
         assert_eq!(state.entry_preset, None);
@@ -730,14 +911,45 @@ mod tests {
     }
 
     #[test]
-    fn buffer_tail_shows_the_recent_end() {
-        assert_eq!(buffer_tail(""), "");
-        assert_eq!(buffer_tail("hi"), "hi");
+    fn buffer_window_shows_caret() {
+        let (before, after) = buffer_window("", 0);
+        assert_eq!((before.as_str(), after.as_str()), ("", ""));
+        let (before, after) = buffer_window("hi", 1);
+        assert_eq!((before.as_str(), after.as_str()), ("h", "i"));
         let long = "x".repeat(100);
-        let tail = buffer_tail(&long);
-        assert_eq!(tail.chars().count(), 65); // … + 64
-        assert!(tail.starts_with('…'));
-        assert!(tail.ends_with(&"x".repeat(64)));
+        let (before, after) = buffer_window(&long, 100);
+        assert_eq!(before.chars().count() + after.chars().count(), 65); // … + 64
+        assert!(before.starts_with('…'));
+        // Mid-buffer caret stays visible with context on both sides.
+        let (before, after) = buffer_window(&long, 50);
+        assert_eq!(before.chars().count() + after.chars().count(), 65);
+        assert!(!before.is_empty() && !after.is_empty());
+    }
+
+    #[test]
+    fn caret_edits_insert_and_delete_at_caret() {
+        let mut keyboard = KeyboardState::new();
+        keyboard.push_typed("ac");
+        keyboard.move_caret_left();
+        assert_eq!(keyboard.caret, 1);
+        keyboard.push_typed("b");
+        assert_eq!(keyboard.typed_context, "abc");
+        assert_eq!(keyboard.caret, 2);
+        keyboard.move_caret_left();
+        keyboard.move_caret_left();
+        keyboard.pop_typed();
+        assert_eq!(keyboard.typed_context, "abc");
+        assert_eq!(keyboard.caret, 0);
+        keyboard.move_caret_right();
+        keyboard.pop_typed();
+        assert_eq!(keyboard.typed_context, "bc");
+        // Prefix tracks the word before the caret.
+        keyboard.reset();
+        keyboard.push_typed("hel lo");
+        keyboard.move_caret_left();
+        keyboard.move_caret_left();
+        keyboard.move_caret_left();
+        assert_eq!(keyboard.current_prefix(), "hel");
     }
 
     #[test]

@@ -589,9 +589,9 @@ impl BrowserPanel {
         self.url_replace_on_type = false;
     }
 
-    /// Append committed text to the URL draft, replacing the prefilled URL on
-    /// the first edit.
-    pub fn url_edit_insert(&mut self, text: &str) {
+    /// Insert committed text into the URL draft at the overlay caret,
+    /// replacing the prefilled URL on the first edit.
+    pub fn url_edit_insert(&mut self, text: &str, caret: usize) {
         if !self.url_editing {
             return;
         }
@@ -599,12 +599,19 @@ impl BrowserPanel {
             self.url_draft.clear();
             self.url_replace_on_type = false;
         }
-        self.url_draft.push_str(text);
+        let at = self
+            .url_draft
+            .char_indices()
+            .nth(caret)
+            .map(|(i, _)| i)
+            .unwrap_or(self.url_draft.len());
+        self.url_draft.insert_str(at, text);
     }
 
-    /// Backspace in the URL draft. Backspace on the prefilled selection clears
-    /// it, matching a text field with all text selected.
-    pub fn url_edit_backspace(&mut self) {
+    /// Backspace in the URL draft at the overlay caret. Backspace on the
+    /// prefilled selection clears it, matching a text field with all text
+    /// selected.
+    pub fn url_edit_backspace(&mut self, caret: usize) {
         if !self.url_editing {
             return;
         }
@@ -613,7 +620,18 @@ impl BrowserPanel {
             self.url_replace_on_type = false;
             return;
         }
-        self.url_draft.pop();
+        if caret == 0 {
+            return;
+        }
+        let at = self
+            .url_draft
+            .char_indices()
+            .nth(caret)
+            .map(|(i, _)| i)
+            .unwrap_or(self.url_draft.len());
+        if let Some(start) = self.url_draft[..at].char_indices().last().map(|(i, _)| i) {
+            self.url_draft.drain(start..at);
+        }
     }
 
     pub fn note_scrolled(&mut self, y: f32) {
@@ -1155,11 +1173,11 @@ mod tests {
         panel.start_url_edit();
         assert_eq!(panel.url_draft, "https://a.test/");
         assert!(panel.url_replace_on_type);
-        panel.url_edit_insert("example.com");
+        panel.url_edit_insert("example.com", usize::MAX);
         assert_eq!(panel.url_draft, "example.com");
-        panel.url_edit_insert("/path");
+        panel.url_edit_insert("/path", usize::MAX);
         assert_eq!(panel.url_draft, "example.com/path");
-        panel.url_edit_backspace();
+        panel.url_edit_backspace(usize::MAX);
         assert_eq!(panel.url_draft, "example.com/pat");
         panel.cancel_url_edit();
         assert!(!panel.url_editing);

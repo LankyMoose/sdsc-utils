@@ -603,10 +603,12 @@ pub enum PadButton {
     R1,
     L3,
     R3,
+    L2,
+    R2,
 }
 
 impl PadButton {
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 12;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Cross,
         Self::Circle,
@@ -618,6 +620,8 @@ impl PadButton {
         Self::R1,
         Self::L3,
         Self::R3,
+        Self::L2,
+        Self::R2,
     ];
     const L1_INDEX: usize = 6;
     const R1_INDEX: usize = 7;
@@ -633,6 +637,8 @@ impl PadButton {
             Self::L1 => sample.l1,
             Self::R1 => sample.r1,
             Self::L3 => sample.l3,
+            Self::L2 => sample.l2,
+            Self::R2 => sample.r2,
             Self::R3 => sample.held.contains(&GestureControl::R3),
         }
     }
@@ -650,9 +656,13 @@ impl PadButton {
     }
 
     /// Face/Options/Create presses cancel each other's pending tap, matching
-    /// the old release-cancellation discipline. Bumpers/L3/R3 are independent.
+    /// the old release-cancellation discipline. Bumpers/triggers/sticks are
+    /// independent.
     fn cancels_others(self) -> bool {
-        !matches!(self, Self::L1 | Self::R1 | Self::L3 | Self::R3)
+        !matches!(
+            self,
+            Self::L1 | Self::R1 | Self::L3 | Self::R3 | Self::L2 | Self::R2
+        )
     }
 }
 

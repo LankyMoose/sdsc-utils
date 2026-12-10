@@ -214,7 +214,9 @@ fn home_tap_message(
         | PadButton::L1
         | PadButton::R1
         | PadButton::L3
-        | PadButton::R3 => None,
+        | PadButton::R3
+        | PadButton::L2
+        | PadButton::R2 => None,
     }
 }
 

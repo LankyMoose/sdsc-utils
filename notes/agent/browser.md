@@ -1,6 +1,6 @@
 # Browser — current contract
 
-**Status:** current · **Last verified:** 2026-12-10 (Dictation update check + badge, uncommitted)
+**Status:** current · **Last verified:** 2026-12-10 (12-col Esc/Shift/caret grid, L2/R2 buttons, uncommitted)
 **When to read:** changing the Browser window, CEF engine, tabs/grid,
 bookmarks, URL editing, page cursor/input, security, system data input, or Browser
 packaging/DLC.
@@ -211,12 +211,17 @@ dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
   A ready Dictation tile launches the overlay; a missing one opens the menu.
   The sherpa STT backend is feature-gated (`speech`, default-on): slim builds
   keep install/manage UI, but recognition reports unavailability.
-- The keyboard card shows the committed buffer in a text field (caret,
-  placeholder when empty) above the suggestion strip and grid. Universal
-  sessions label the confirm key **Done** (copy + close + auto-paste with a
-  restorable clipboard fallback); field sessions keep **Enter**. A background
-  page losing focus closes field sessions only — universal sessions survive
-  (`page_blur` guard).
+- The keyboard card is buffer + suggestions + grid with no header row.
+  Keys sit on a normalized 12-column grid (Esc + letters + Bksp on row one,
+  Shift + letters + `,` + Enter on row two, centered `z…!` on row three,
+  `&123` + wide Space + `<` `>` on the bottom; symbols mirror with digits
+  and `!…+` / `;…/` rows) with Lucide center icons and pad-binding badges
+  on the action keys — no footer hint row, no superscript digits. The
+  overlay caret inserts/deletes at position (L1/R1 move it). Universal
+  sessions label the confirm key **Done**
+  (copy + close + auto-paste with a restorable clipboard fallback); field
+  sessions keep **Enter**. A background page losing focus closes field
+  sessions only — universal sessions survive (`page_blur` guard).
 - DLC transfer plumbing (throttled download, SHA-256 verify, zip/tar.bz2
   extract, progress/error types) is shared in `src/dlc/`; engine
   (`src/browser/engine_install.rs`) and speech (`src/speech/install.rs`) keep

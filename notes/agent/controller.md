@@ -1,6 +1,6 @@
 # Controller I/O — current contract
 
-**Status:** current · **Last verified:** 2026-12-03 (`888f226`)
+**Status:** current · **Last verified:** 2026-12-10 (L2/R2 pad buttons, uncommitted)
 **When to read:** changing HID polling/sampling, battery or lightbar behavior,
 USB/Bluetooth link state, pad input transport, controller navigation sources,
 or the developer emulator.

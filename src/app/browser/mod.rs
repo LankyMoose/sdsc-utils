@@ -246,12 +246,14 @@ impl crate::app::data_input::DataInputSession for BrowserUrlDataInputSession {
     }
 
     fn insert_text(&mut self, app: &mut super::App, text: &str) -> iced::Task<super::Message> {
-        app.browser.panel.url_edit_insert(text);
+        let caret = app.data_input.state.keyboard.caret;
+        app.browser.panel.url_edit_insert(text, caret);
         app.invalidate_browser_window()
     }
 
     fn backspace(&mut self, app: &mut super::App) -> iced::Task<super::Message> {
-        app.browser.panel.url_edit_backspace();
+        let caret = app.data_input.state.keyboard.caret;
+        app.browser.panel.url_edit_backspace(caret);
         app.invalidate_browser_window()
     }
 
@@ -1197,7 +1199,7 @@ mod tests {
         assert_eq!(state["ui"]["url_draft_len"], 0);
 
         panel.start_url_edit();
-        panel.url_edit_insert("https://c.test/");
+        panel.url_edit_insert("https://c.test/", usize::MAX);
         let state = trace_browser_state(&panel);
         assert_eq!(state["ui"]["url_editing"], true);
         assert_eq!(state["ui"]["url_draft_len"], "https://c.test/".len());

@@ -89,17 +89,6 @@ impl DictationState {
     }
 }
 
-/// Pad hint for the dictation surface.
-pub fn hint(phase: &DictationPhase) -> &'static str {
-    match phase {
-        DictationPhase::Loading => "Loading model... · Circle Back",
-        DictationPhase::Listening => "Listening... · Circle Back",
-        DictationPhase::Reviewing => "D-pad Select · Cross Insert · Circle Back",
-        DictationPhase::NoSpeech => "D-pad Select · Cross Retry · Circle Back",
-        DictationPhase::Error(_) => "D-pad Select · Cross Retry · Circle Back",
-    }
-}
-
 pub fn body(state: &DictationState) -> Element<'static, super::DataInputMessage> {
     let mut col = column![].spacing(8).width(Fill);
 

@@ -774,6 +774,8 @@ impl App {
                     Some("r3") => PadButton::R3,
                     Some("l1") => PadButton::L1,
                     Some("r1") => PadButton::R1,
+                    Some("l2") => PadButton::L2,
+                    Some("r2") => PadButton::R2,
                     Some("options") => PadButton::Options,
                     Some("create") | Some("share") => PadButton::Create,
                     _ => return Task::none(),

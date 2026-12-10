@@ -293,6 +293,18 @@ impl App {
         }
     }
 
+    /// Browser text-session client: move the page-field caret without
+    /// changing text (mirrors the overlay `<` `>` keys).
+    pub(crate) fn browser_text_caret(&mut self, name: &str) {
+        if let Some(events) =
+            crate::browser::keys::synthetic_named(name, iced::keyboard::Modifiers::empty())
+        {
+            for raw in events {
+                let _ = self.on_browser_key(raw);
+            }
+        }
+    }
+
     /// Shared page-pointer move path for hardware and replay injection.
     pub(super) fn inject_browser_move(&mut self, x: f32, y: f32) {
         let (x, y) = self.clamp_page_mouse(x, y);
@@ -881,11 +893,11 @@ impl App {
         }
         match &raw.key {
             Key::Character(value) => {
-                self.browser.panel.url_edit_insert(value);
+                self.browser.panel.url_edit_insert(value, usize::MAX);
                 self.invalidate_browser_window()
             }
             Key::Named(Named::Backspace) => {
-                self.browser.panel.url_edit_backspace();
+                self.browser.panel.url_edit_backspace(usize::MAX);
                 self.invalidate_browser_window()
             }
             Key::Named(Named::Enter) => self.commit_browser_url_edit(),

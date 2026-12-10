@@ -1,6 +1,6 @@
 # Navigation and feedback — current contract
 
-**Status:** current · **Last verified:** 2026-12-10 (keyboard buffer field + Done confirm, uncommitted)
+**Status:** current · **Last verified:** 2026-12-10 (12-col Esc/Shift/caret grid, L2/R2 buttons, uncommitted)
 **When to read:** adding or changing controller focus movement, list bounds,
 menu/dropdown behavior, held-stick repeat, or UI sound/haptic cue ownership.
 **Owns:** `src/domain/navigation.rs`, `src/domain/pad.rs`
@@ -89,11 +89,24 @@ Preserve `NavBank` feel unless a deliberate tuning change is requested:
 ### Data-input text field, suggestion strip, and chooser
 
 The keyboard card shows the committed buffer in a text field above the
-suggestion strip (typed context, caret, placeholder when empty), then the
-QWERTY grid. Universal sessions label the Enter key **Done** (copy + close +
-auto-paste); field sessions keep **Enter** (submit to the host). A background
-page losing focus never dismisses a universal session (`page_blur` guard);
-field flows still close on blur.
+suggestion strip (typed context with a `<` `>` caret, placeholder when
+empty), then a normalized 12-column key grid with no header row and no
+superscript digits. Alpha row one is `Esc | q w e r t y u i o p | Bksp`;
+row two is `Shift | a s d f g h j k l , | Enter`; row three centers
+`z x c v b n m . ? !`; the bottom row is `&123 | Space | < | >`. Symbol
+row one is `Esc | 1 2 3 4 5 6 7 8 9 0 | Bksp`; row two is
+`! @ # $ ^ & _ - = + | Enter` (leading gap); row three centers
+`; : ( ) ' " < > * /`; the bottom row matches alpha. Special keys show a
+Lucide center icon (delete, arrow-big-up-dash, menu) with the pad binding
+as a top-right badge: ○ Esc, □ Bksp, L3 Shift, ≡/Options Enter, L2 layer,
+△ Space, L1/R1 caret. There is no footer hint row. Shift (L3 or the key)
+arms one-shot caps for the next typed letter, then clears; field and
+universal sessions behave the same. The overlay caret inserts/deletes at
+position; L1/R1 and the on-screen `<` `>` keys move it (CEF page fields
+mirror with ArrowLeft/Right). Universal sessions label the Enter key
+**Done** (copy + close + auto-paste); field sessions keep **Enter** (submit
+to the host). A background page losing focus never dismisses a universal
+session (`page_blur` guard); field flows still close on blur.
 
 Word-complete suggestions (`src/predict/`: ESDB lexicon + recency-ordered game-title overlay) render above the QWERTY grid while the trailing word has completions. Same clamp-only, cue-on-accept rules as every list.
 

@@ -108,13 +108,32 @@ impl DataInputSession for UniversalDataInputSession {
     }
 
     fn insert_text(&mut self, app: &mut App, text: &str) -> Task<Message> {
-        self.draft.push_str(text);
-        let _ = app;
+        // Mirror the overlay caret so mid-buffer edits paste in order.
+        let caret = app.data_input.state.keyboard.caret;
+        let at = self
+            .draft
+            .char_indices()
+            .nth(caret)
+            .map(|(i, _)| i)
+            .unwrap_or(self.draft.len());
+        self.draft.insert_str(at, text);
         Task::none()
     }
 
     fn backspace(&mut self, app: &mut App) -> Task<Message> {
-        self.draft.pop();
+        let caret = app.data_input.state.keyboard.caret;
+        if caret == 0 {
+            return Task::none();
+        }
+        let at = self
+            .draft
+            .char_indices()
+            .nth(caret)
+            .map(|(i, _)| i)
+            .unwrap_or(self.draft.len());
+        if let Some(start) = self.draft[..at].char_indices().last().map(|(i, _)| i) {
+            self.draft.drain(start..at);
+        }
         let _ = app;
         Task::none()
     }
@@ -578,7 +597,10 @@ impl App {
             PadButton::Cross => match self.commit_suggestion_if_focused() {
                 Some(commit) => task = task.chain(commit),
                 None => match self.data_input.state.keyboard.key() {
-                    DataInputKey::Char(ch) => outputs.push(Output::Text(ch)),
+                    DataInputKey::Char(ch) => {
+                        let ch = self.data_input.state.keyboard.apply_shift(ch);
+                        outputs.push(Output::Text(ch))
+                    }
                     DataInputKey::Space => outputs.push(Output::Space),
                     DataInputKey::Backspace => outputs.push(Output::Backspace),
                     DataInputKey::Enter => {
@@ -590,13 +612,37 @@ impl App {
                         }
                     }
                     DataInputKey::Layer => self.data_input.state.keyboard.toggle_layer(),
-                    DataInputKey::Close => {
-                        task = task.chain(self.close_data_input("pad"));
+                    DataInputKey::Shift => {
+                        let keyboard = &mut self.data_input.state.keyboard;
+                        keyboard.shift_armed = !keyboard.shift_armed;
+                    }
+                    DataInputKey::Esc => {
+                        task = task.chain(self.back_from_method("esc_key"));
+                    }
+                    DataInputKey::CaretLeft => {
+                        task = task.chain(self.apply_caret_left());
+                    }
+                    DataInputKey::CaretRight => {
+                        task = task.chain(self.apply_caret_right());
                     }
                 },
             },
-            PadButton::Triangle => outputs.push(Output::Backspace),
-            PadButton::Square => self.data_input.state.keyboard.toggle_layer(),
+            // Direct bindings (badges): Square = Bksp, Triangle = Space,
+            // L3 = Shift, L2 = layer, L1/R1 = caret, Options = Enter,
+            // Circle = back.
+            PadButton::Square => outputs.push(Output::Backspace),
+            PadButton::Triangle => outputs.push(Output::Space),
+            PadButton::L3 => {
+                let keyboard = &mut self.data_input.state.keyboard;
+                keyboard.shift_armed = !keyboard.shift_armed;
+            }
+            PadButton::L2 => self.data_input.state.keyboard.toggle_layer(),
+            PadButton::L1 => {
+                task = task.chain(self.apply_caret_left());
+            }
+            PadButton::R1 => {
+                task = task.chain(self.apply_caret_right());
+            }
             PadButton::Options => {
                 task = task.chain(self.apply_data_input_enter());
                 if self.data_input.entry_preset.is_some() {
@@ -614,6 +660,34 @@ impl App {
             task = task.chain(self.apply_data_input_output(output));
         }
         task
+    }
+
+    /// Move the overlay caret left and mirror it into the host field.
+    /// CEF page fields own their caret, so nudge them with ArrowLeft;
+    /// string drafts (URL, launcher, universal) already read the overlay
+    /// caret on edit.
+    fn apply_caret_left(&mut self) -> Task<Message> {
+        self.data_input.state.keyboard.move_caret_left();
+        crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.caret")
+            .field("dir", "left")
+            .field("caret", self.data_input.state.keyboard.caret as i64)
+            .emit();
+        if self.data_input.state.host_label == crate::ui::data_input::LABEL_BROWSER_PAGE {
+            self.browser_text_caret("ArrowLeft");
+        }
+        Task::none()
+    }
+
+    fn apply_caret_right(&mut self) -> Task<Message> {
+        self.data_input.state.keyboard.move_caret_right();
+        crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.caret")
+            .field("dir", "right")
+            .field("caret", self.data_input.state.keyboard.caret as i64)
+            .emit();
+        if self.data_input.state.host_label == crate::ui::data_input::LABEL_BROWSER_PAGE {
+            self.browser_text_caret("ArrowRight");
+        }
+        Task::none()
     }
 
     fn on_dictation_tap(&mut self, button: PadButton) -> Task<Message> {
