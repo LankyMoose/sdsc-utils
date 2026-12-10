@@ -2057,6 +2057,34 @@ impl App {
         }
 
         if Some(window) == self.home_window {
+            // Spike: universal input lives in the shell window over its own
+            // darkened scrim (no overlay HWND). The Home tiles stay in state
+            // but hidden; backdrop click suspends like PS.
+            if self.universal_in_shell_session() {
+                let now = Instant::now();
+                let mut shell = self.resolved_shell_frame(self.home_shell_anim, now);
+                shell.backdrop_alpha = self.shell_backdrop_view_alpha(now);
+                self.note_shell_draw(shell);
+                let scrim_inner: Element<'_, crate::ui::home::HomeMessage> =
+                    iced::widget::mouse_area(
+                        container(space())
+                            .width(Fill)
+                            .height(Fill)
+                            .style(theme::scrim(shell.backdrop_alpha)),
+                    )
+                    .on_press(crate::ui::home::HomeMessage::Backdrop)
+                    .into();
+                let scrim: Element<'_, Message> = scrim_inner.map(Message::Home);
+                let card: Element<'_, Message> = crate::ui::data_input::surface(
+                    &self.data_input.state,
+                    Arc::clone(&self.data_input.slot),
+                    self.data_input.nav_epoch,
+                )
+                .map(Message::DataInput);
+                let layered: Element<'_, Message> =
+                    stack![scrim, card].width(Fill).height(Fill).into();
+                return cursor_hide::force_cursor(layered, self.shell_cursor_hidden).into();
+            }
             let now = Instant::now();
             let mut shell = self.resolved_shell_frame(self.home_shell_anim, now);
             shell.backdrop_alpha = self.shell_backdrop_view_alpha(now);

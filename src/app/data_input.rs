@@ -87,6 +87,17 @@ impl DataInputKind {
     }
 }
 
+/// Spike gate for the single-window migration (`notes/work/universal-input-shell-window.md`
+/// slice 1): when `SDSC_DEBUG_UNIVERSAL_IN_SHELL=1`, universal sessions
+/// (`entry_preset.is_some()`) render in the shell HWND instead of the overlay
+/// HWND. Field sessions always stay on the overlay. Default off: no behavior
+/// change unless the flag is set.
+pub(crate) fn universal_in_shell_enabled() -> bool {
+    std::env::var("SDSC_DEBUG_UNIVERSAL_IN_SHELL")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
 /// Universal session for Home Apps: no in-app field exists, so committed text
 /// is copied to the clipboard for pasting into whichever app (usually a game)
 /// holds focus. The overlay never activates, so focus never leaves that app.
@@ -256,6 +267,41 @@ impl SystemDataInput {
 }
 
 impl App {
+    /// True while a universal session is live in the shell window (spike
+    /// path). Field sessions and overlay universal sessions return false.
+    pub(crate) fn universal_in_shell_session(&self) -> bool {
+        universal_in_shell_enabled()
+            && self.data_input.state.open
+            && self.data_input.entry_preset.is_some()
+    }
+
+    /// Foreground-HWND witness for the no-activate proof: the game must never
+    /// lose the foreground while the shell shows input without activation.
+    /// Traced (wire-stable `data_input.shell_foreground`) plus debug log.
+    /// `shell` is the iced window id (not the HWND); compare `hwnd` across
+    /// stages — it must stay the game, never the shell/overlay.
+    pub(crate) fn log_universal_foreground(&self, stage: &'static str) {
+        let hwnd = crate::platform::focus::foreground_window();
+        crate::platform::trace::event(
+            crate::platform::trace::Lane::Platform,
+            "data_input.shell_foreground",
+        )
+        .field("stage", stage)
+        .field("hwnd", hwnd.unwrap_or(0) as i64)
+        .field("shell_visible", self.shell_visible())
+        .field("input_open", self.data_input.state.open)
+        .field("shell", format!("{:?}", self.shell_window))
+        .emit();
+        crate::controller::hid::diag::diag_info(format!(
+            "ui-diag: universal shell foreground stage={stage} hwnd={hwnd:?} shell={:?} home={} browser={} launcher={} input_open={}",
+            self.shell_window,
+            self.home_visible,
+            self.browser_visible,
+            self.launcher_visible,
+            self.data_input.state.open,
+        ));
+    }
+
     /// Open system data input for a text session. `preset` skips the chooser
     /// (`Some(Keyboard/Dictation)` runs that method directly); `None` shows
     /// the ModeSelect chooser first. The session owns routing and close
@@ -308,6 +354,11 @@ impl App {
         }
         self.data_input.session = Some(session);
         self.data_input.entry_preset = preset;
+        // Spike: universal presets render in the shell window when the flag
+        // is set. Field flows (`None`) always stay on the overlay HWND.
+        if universal_in_shell_enabled() && preset.is_some() {
+            return self.open_universal_in_shell();
+        }
         if self.data_input.state.mode == DataInputMode::Dictation {
             self.data_input.state.dictation.reset();
             let show = if self.data_input.window.is_some() {
@@ -321,6 +372,54 @@ impl App {
             return self.show_data_input_window();
         }
         self.create_data_input_window()
+    }
+
+    /// Shell-window presentation for universal sessions (spike slice 1).
+    /// The overlay HWND is never allocated on this path (asserted); the
+    /// shared shell HWND shows no-activate over its own darkened scrim.
+    /// Pre-shell foreground is captured when nothing is visible (usually the
+    /// game), exactly like `open_home_inner`, so the later auto-paste still
+    /// targets the game and never the shell itself.
+    fn open_universal_in_shell(&mut self) -> Task<Message> {
+        debug_assert!(
+            self.data_input.window.is_none(),
+            "universal in-shell must never allocate the overlay window"
+        );
+        if !self.home_visible && !self.browser_visible && !self.launcher_visible {
+            self.pre_shell_foreground = crate::platform::focus::foreground_window();
+        }
+        self.log_universal_foreground("open");
+        let cover =
+            crate::ui::layout::primary_monitor_cover().unwrap_or(crate::ui::layout::MonitorCover {
+                x: 0.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+            });
+        // Focus parity with the overlay flow requires hide-then-show: the
+        // closing Home must actually hide (game regains the foreground)
+        // before the shell re-shows no-activate. `activate_shell_mode`
+        // would otherwise defer to an in-place switch that keeps the window
+        // (and the stolen foreground) visible throughout. Snap-hide here;
+        // the exit fade is spike UX debt, not a focus proof.
+        let snap_hide = if self.home_closing() || self.pending_shell_mode.is_some() {
+            crate::controller::hid::diag::diag_info(
+                "ui-diag: universal shell snap-hide before no-activate show",
+            );
+            self.hide_shell_window()
+        } else {
+            Task::none()
+        };
+        // Present the shared shell no-activate; `on_shell_present` /
+        // `on_shell_focus_fallback` skip the foreground steal while this
+        // session is live (see `shell.rs`).
+        let show =
+            snap_hide.chain(self.activate_shell_mode(crate::app::shell::ShellScreen::Home, cover));
+        if self.data_input.state.mode == DataInputMode::Dictation {
+            self.data_input.state.dictation.reset();
+            return show.chain(self.start_data_input_dictation());
+        }
+        show
     }
 
     fn create_data_input_window(&mut self) -> Task<Message> {
@@ -385,6 +484,9 @@ impl App {
         if !self.data_input.state.open {
             return Task::none();
         }
+        // Spike: capture the shell path before the preset is cleared.
+        let was_universal_shell =
+            universal_in_shell_enabled() && self.data_input.entry_preset.is_some();
         let target = self.data_input.state.host_label;
         let _ = self.stop_data_input_dictation("data_input_close");
         self.data_input.state.close();
@@ -401,6 +503,14 @@ impl App {
             .take()
             .map(|mut session| session.on_close(self, reason))
             .unwrap_or_else(Task::none);
+        if was_universal_shell {
+            // In-shell universal owns no overlay window; hide the shared
+            // shell back to the desktop so the game regains the screen.
+            // The buffered paste (if any) fires 150 ms later via
+            // `on_universal_paste`, which no-ops while a shell owns it.
+            self.log_universal_foreground("close");
+            return self.hide_shell_window().chain(post_hide);
+        }
         let Some(id) = self.data_input.window else {
             return post_hide;
         };
@@ -417,7 +527,8 @@ impl App {
     /// context, and preset move to the stash, so pad routing treats input
     /// as closed while the next PS press restores everything verbatim.
     /// Field sessions never suspend: their hosts already hold committed
-    /// text, so plain close is lossless there.
+    /// text, so plain close is lossless there. The shell spike path hides
+    /// the shared shell HWND instead of the overlay.
     pub(crate) fn suspend_universal_data_input(&mut self) -> Task<Message> {
         if !self.data_input.state.open {
             return Task::none();
@@ -427,6 +538,7 @@ impl App {
         let session = self.data_input.session.take();
         let context = std::mem::take(&mut self.data_input.context);
         let entry_preset = self.data_input.entry_preset.take();
+        let is_shell = universal_in_shell_enabled() && entry_preset.is_some();
         let Some(session) = session else {
             return self.close_data_input("home");
         };
@@ -447,6 +559,10 @@ impl App {
                     .unwrap_or(""),
             )
             .emit();
+        if is_shell {
+            self.log_universal_foreground("suspend");
+            return self.hide_shell_window();
+        }
         match self.data_input.window {
             Some(id) => crate::ui::layout::hide_overlay_without_activate(id),
             None => Task::none(),
@@ -455,7 +571,8 @@ impl App {
 
     /// Resume a PS-suspended universal session verbatim. Re-asserts topmost
     /// on the overlay window; restarts dictation capture only when it was
-    /// mid-listen (review/error phases persist as-is).
+    /// mid-listen (review/error phases persist as-is). The shell spike path
+    /// re-shows the shared shell no-activate instead.
     pub(crate) fn resume_suspended_data_input(&mut self) -> Task<Message> {
         let Some(suspended) = self.data_input.suspended.take() else {
             return Task::none();
@@ -468,6 +585,27 @@ impl App {
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "data_input.resume")
             .field("target", self.data_input.state.host_label)
             .emit();
+        if universal_in_shell_enabled() && self.data_input.entry_preset.is_some() {
+            self.log_universal_foreground("resume");
+            let cover = crate::ui::layout::primary_monitor_cover().unwrap_or(
+                crate::ui::layout::MonitorCover {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1920.0,
+                    height: 1080.0,
+                },
+            );
+            let show = self.activate_shell_mode(crate::app::shell::ShellScreen::Home, cover);
+            if self.data_input.state.mode == DataInputMode::Dictation
+                && matches!(
+                    self.data_input.state.dictation.phase,
+                    DictationPhase::Loading | DictationPhase::Listening
+                )
+            {
+                return show.chain(self.start_data_input_dictation());
+            }
+            return show;
+        }
         let show = self.show_data_input_window();
         if self.data_input.state.mode == DataInputMode::Dictation
             && matches!(
@@ -496,9 +634,16 @@ impl App {
 
     /// Debug-only: capture the overlay window exactly as rendered. The
     /// screenshot carries the window alpha, so QA can prove both halves exist
-    /// instead of trusting behavioural state alone.
+    /// instead of trusting behavioural state alone. The shell spike path
+    /// captures the shared shell window instead (same `osk-shot-` prefix).
     #[cfg(debug_assertions)]
     pub(crate) fn capture_data_input_window(&mut self) -> Task<Message> {
+        if self.universal_in_shell_session() {
+            if let Some(win) = self.shell_window {
+                return iced::window::screenshot(win).map(Message::DataInputShot);
+            }
+            return Task::none();
+        }
         let Some(win) = self.data_input.window else {
             return Task::none();
         };
@@ -669,6 +814,9 @@ impl App {
     /// no-ops when a shell screen owns the screen, leaving the text on the
     /// clipboard for a manual paste.
     pub(crate) fn commit_universal_and_close(&mut self) -> Task<Message> {
+        if universal_in_shell_enabled() && self.data_input.entry_preset.is_some() {
+            self.log_universal_foreground("commit");
+        }
         self.apply_data_input_enter()
             .chain(self.close_data_input("preset_enter"))
             .chain(self.schedule_universal_paste())
@@ -916,6 +1064,10 @@ impl App {
         let Some(pending) = self.universal_return.take() else {
             return Task::none();
         };
+        // Spike witness: log the foreground around the restore attempt.
+        if universal_in_shell_enabled() {
+            self.log_universal_foreground("paste");
+        }
         if self.home_visible
             || self.browser_visible
             || self.launcher_visible

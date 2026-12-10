@@ -969,13 +969,19 @@ impl App {
                 // Same settle delay as the Browser shot. Data input is a separate
                 // window: capture it directly so transparent regions and both
                 // keyboard halves are visible to pixel QA. The action name is
-                // wire-stable for `qa_osk_visual.py`.
+                // wire-stable for `qa_osk_visual.py`. The shell spike captures
+                // the shared shell window instead (no overlay HWND there).
                 self.replay_capture_pending = self.replay_capture_pending.saturating_add(1);
-                let invalidate = self
-                    .data_input
-                    .window
-                    .map(crate::ui::layout::invalidate_window)
-                    .unwrap_or_else(Task::none);
+                let invalidate = if self.universal_in_shell_session() {
+                    self.shell_window
+                        .map(crate::ui::layout::invalidate_window)
+                        .unwrap_or_else(Task::none)
+                } else {
+                    self.data_input
+                        .window
+                        .map(crate::ui::layout::invalidate_window)
+                        .unwrap_or_else(Task::none)
+                };
                 invalidate.chain(Task::perform(
                     crate::app::delay(std::time::Duration::from_millis(250)),
                     |()| Message::DataInputCapture,

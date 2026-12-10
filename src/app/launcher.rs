@@ -1422,8 +1422,10 @@ impl App {
         }
         let mut owner = self.shell_pad_owner();
         // Universal overlay above the desktop: no shell screen is visible, but
-        // taps must still reach the overlay instead of being cleared.
-        if self.data_input.state.open && !self.home_visible {
+        // taps must still reach the overlay instead of being cleared. The
+        // shell spike keeps the shell visible with the input layer on top,
+        // so it must also win over Home while the session is live.
+        if self.data_input.state.open && (!self.home_visible || self.universal_in_shell_session()) {
             owner = PadInputOwner::DataInput;
         }
         crate::platform::trace::event(crate::platform::trace::Lane::Input, "pad.route")
@@ -1442,8 +1444,9 @@ impl App {
         let readings = edge.readings;
 
         // Home is modal: while open it owns the pad; the app underneath keeps
-        // its last frame but gets no nav.
-        if self.home_visible {
+        // its last frame but gets no nav. The shell spike suspends that rule
+        // while universal input owns the in-shell layer.
+        if self.home_visible && !self.universal_in_shell_session() {
             return self.on_home_pad(&readings, tap_actions);
         }
         // Home may have just closed on a face press. Swallow pad input

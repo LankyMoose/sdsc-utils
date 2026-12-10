@@ -829,7 +829,15 @@ impl App {
                     self.close_home()
                 }
             }
-            HomeMessage::Backdrop => self.screen_toggle("backdrop"),
+            HomeMessage::Backdrop => {
+                // Spike: a backdrop click outside the in-shell card is PS.
+                // Suspend the universal session verbatim instead of dropping
+                // the draft via the normal Home dismiss path.
+                if self.universal_in_shell_session() {
+                    return self.suspend_universal_data_input();
+                }
+                self.screen_toggle("backdrop")
+            }
         }
     }
 

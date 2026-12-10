@@ -2,7 +2,7 @@
 
 <!-- check-docs: allow-missing -->
 
-**Status:** open · **Last verified:** 2026-12-10
+**Status:** open · **Last verified:** 2026-12-10 (spike slice 1 landed behind flag)
 **When to read:** moving universal keyboard/dictation out of the dedicated
 overlay window into the single shell HWND, changing shell activation,
 backdrop, or topmost behavior for input, or touching the PS
@@ -166,6 +166,25 @@ two-window protocol.
    log foreground HWND across open/type/suspend/resume/commit; report what
    the present gate and focus fallbacks do. Timeboxed — if the fallbacks
    cannot be scoped, stop and record why.
+   **Spike result (2026-12-10, landed behind `SDSC_DEBUG_UNIVERSAL_IN_SHELL=1`,
+   default off):** GO with manual legs remaining. Universal presets render as
+   an input layer in the Home shell window (scrim + card, backdrop click
+   suspends like PS); the overlay HWND is never allocated on this path
+   (debug-asserted) and field flows are untouched. Hide-then-show is required
+   for focus parity — an in-place switch keeps the stolen Home foreground, so
+   the spike snap-hides the closing Home before the no-activate show (exit-fade
+   skip is spike UX debt). The prime/arm/present gate runs on open and resume;
+   `on_shell_present` / `on_shell_focus_fallback` skip the foreground steal
+   while the session is live (fallback suppression is implemented but quiet-mode
+   QA disables fallbacks, so it needs a non-quiet manual proof; QA also takes
+   the quiet offscreen show path, not the real `show_shell_at_cover`
+   no-activate path). Trace parity holds: `data_input.shell_foreground`
+   (stage + HWND + shell id) at open/present/suspend/resume/commit/close/paste;
+   headless full flow proven (`qqq` + suspend/resume verbatim + OK commit +
+   `universal.copy`/`paste` restored, stable HWND, 1920x1080 `osk-shot`). Still
+   open: manual game pass (real cover path, fallback suppression, paste into a
+   game, exclusive-fullscreen best-effort), Circle-to-Home headless leg, and the
+   exit-fade vs snap-hide decision.
 2. **Backdrop + dismiss:** scrim stays up for universal; backdrop click ==
    PS dismiss; Circle/PS/Home flows unchanged in meaning.
 3. **Session wiring:** preset opens render in-shell; `suspended` shrinks
