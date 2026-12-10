@@ -54,12 +54,17 @@ directory; on Windows `app.log` is two levels above it.
 
 Replay sandboxes live under `<temp>/sdsc-replay/<session>-<flow>-<epoch>/`.
 QA webserver launches use per-session appdata under
-`<temp>/sdsc-qa-appdata/sessions/<qa-session-id>/sdsc-utils/` (shown on the QA
-page as the session ID; pass it via `--session <qa-session-id>`).
+`<repo>/target/install-qa/appdata/sessions/<qa-session-id>/sdsc-utils/`
+(shown on the QA page as the session ID; pass it via `--session
+<qa-session-id>`). A legacy fallback root is
+`<temp>/sdsc-qa-appdata/sessions/<qa-session-id>/sdsc-utils/`.
 Other QA scripts may use `<temp>/sdsc-*-qa/<stamp>/` and
 `<temp>/sdsc-idle-redraw/<scenario>-<stamp>/`.
 `python scripts/logs.py list --include-temp` shows the newest session from
-recent sandboxes; pass a printed path to inspect an older one.
+recent sandboxes **including QA console sessions**; pass a printed path to
+inspect an older one. When hunting a console-session log, start with
+`list --include-temp` or `--session <qa-session-id>` — never assume it is
+under the main data dir.
 
 `%APPDATA%` can be virtualized for Store/MSIX installs. If `paths` reports no
 log where one is expected, pass `--data-dir` with the path from Settings →

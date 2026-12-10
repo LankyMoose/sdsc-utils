@@ -496,6 +496,38 @@ def event_name(record: dict) -> str | None:
     return str(value) if value else None
 
 
+def install_qa_sessions_root() -> Path:
+    """Repo-local root for QA console launch sessions (install_qa_web.py)."""
+    return (
+        Path(__file__).resolve().parent.parent
+        / "target"
+        / "install-qa"
+        / "appdata"
+        / "sessions"
+    )
+
+
+def install_qa_session_data_dirs() -> list[Path]:
+    """Per-session appdata dirs for QA console launches, newest first area.
+
+    Each ``<sessions>/<id>/sdsc-utils/`` dir is a full app data dir (trace,
+    app.log, DLC state). Returns [] when the console never ran here.
+    """
+    root = install_qa_sessions_root()
+    try:
+        entries = [entry for entry in root.iterdir() if entry.is_dir()]
+    except OSError:
+        return []
+    dirs = []
+    for entry in entries:
+        data = entry / PKG_NAME
+        if data.is_dir():
+            dirs.append(data)
+        elif entry.is_dir():
+            dirs.append(entry)
+    return dirs
+
+
 def temp_data_dirs(paths: Paths) -> list[Path]:
     roots: list[Path] = []
     temp = Path(tempfile.gettempdir())
@@ -505,6 +537,10 @@ def temp_data_dirs(paths: Paths) -> list[Path]:
         roots.extend(path for path in temp.glob(pattern) if path.is_dir())
     for pattern in ("sdsc-*-qa/*", "sdsc-idle-redraw/*"):
         roots.extend(path for path in temp.glob(pattern) if path.is_dir())
+    # QA console launches (install_qa_web.py) keep per-session appdata under
+    # the repo: target/install-qa/appdata/sessions/<session-id>/sdsc-utils/.
+    # These are the only logs for console-driven runs, so list them too.
+    roots.extend(install_qa_session_data_dirs())
 
     def modified(path: Path) -> float:
         try:
@@ -604,6 +640,16 @@ def print_paths(args: argparse.Namespace) -> int:
     print(f"replay_root={paths.replay_root} exists={int(paths.replay_root.is_dir())}")
     qa_root = Path(tempfile.gettempdir()) / "sdsc-qa-appdata" / "sessions"
     print(f"qa_sessions_root={qa_root} exists={int(qa_root.is_dir())}")
+    install_qa_root = install_qa_sessions_root()
+    install_qa_count = (
+        sum(1 for entry in install_qa_root.iterdir() if entry.is_dir())
+        if install_qa_root.is_dir()
+        else 0
+    )
+    print(
+        f"install_qa_sessions_root={install_qa_root} "
+        f"exists={int(install_qa_root.is_dir())} sessions={install_qa_count}"
+    )
     return 0
 
 

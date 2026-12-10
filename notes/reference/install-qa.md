@@ -118,6 +118,17 @@ the loopback URLs from `SDSC_SHERPA_RUNTIME_MANIFEST_URL` /
 installs entirely, so headless QA pops the `QA_*` fixture vars from the app
 environment — the loopback manifests must be the only source.
 
+Loopback speech fixtures are install-shape stubs, not working binaries: the
+fixture `onnxruntime.dll` / `sherpa-onnx-c-api.dll` are a few bytes of text,
+so the payload installs, verifies, and receipts cleanly, but any real STT
+activation in a console session fails at load
+(`Dictation error: failed to load onnxruntime.dll ... (0x800700C1)`,
+`osk.dictation.error` in trace, `speech: prewarm failed` / `sherpa worker
+error` in app.log). `qa_speech_install.py` asserts install + update only and
+never starts recognition. Do not read an activation error in a
+`*-installed-*` console session as an app regression without checking that
+the runtime under `<session-data>/lib/sherpa/runtimes/` is real first.
+
 ## Update, cancel, and settings
 
 - **Publish update** in the DLC list bumps the engine version and saves the
