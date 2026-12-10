@@ -579,11 +579,12 @@ fn buffer_window(buffer: &str, caret: usize) -> (String, String) {
     (before, after)
 }
 
-/// Confirm key label: universal sessions copy + close + auto-paste ("Done"),
-/// field sessions submit to the host ("Enter"). The keycap shows the menu
-/// icon; the label is the accessible fallback.
+/// Confirm key label: universal sessions copy + close + auto-paste ("OK"),
+/// field sessions submit to the host ("Enter"). The universal keycap shows
+/// the word; the field keycap keeps the menu icon (both keep the Options
+/// binding badge).
 fn enter_label(universal: bool) -> &'static str {
-    if universal { "Done" } else { "Enter" }
+    if universal { "OK" } else { "Enter" }
 }
 
 fn buffer_field(keyboard: &KeyboardState) -> Element<'static, DataInputMessage> {
@@ -659,7 +660,14 @@ fn qwerty_body(keyboard: &KeyboardState, universal: bool) -> Element<'static, Da
             } else {
                 key.label(keyboard.qwerty.layer)
             };
-            let icon = key.icon();
+            // Universal Enter reads "OK" as text; the field Enter keeps the
+            // menu icon (a real Enter simulation). Both keep the Options
+            // binding badge.
+            let icon = if *key == DataInputKey::Enter && universal {
+                None
+            } else {
+                key.icon()
+            };
             let badge = match key {
                 DataInputKey::Esc => Some(KeyBadge::Face(FaceButton::Circle)),
                 DataInputKey::Backspace => Some(KeyBadge::Face(FaceButton::Square)),
@@ -954,7 +962,7 @@ mod tests {
 
     #[test]
     fn enter_key_names_the_confirm_action() {
-        assert_eq!(enter_label(true), "Done");
+        assert_eq!(enter_label(true), "OK");
         assert_eq!(enter_label(false), "Enter");
     }
 

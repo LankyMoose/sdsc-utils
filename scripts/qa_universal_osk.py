@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Universal keyboard QA: buffer field, Done key, and page-blur survival.
+"""Universal keyboard QA: buffer field, OK key, and page-blur survival.
 
 Drives Home -> Keyboard tile (universal session, no host field) headlessly:
 three Cross taps must type into the overlay buffer (``osk.text`` trace),

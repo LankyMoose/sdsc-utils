@@ -465,14 +465,10 @@ impl App {
             .as_ref()
             .map(|session| session.keyboard_close_reason(self, escape))
             .unwrap_or("keyboard");
-        // Universal buffers its draft: any overlay dismissal commits it like
-        // Done does, mirroring pad Circle/PS. Field hosts already hold
-        // committed text, so they just close.
-        let close = if self.data_input.entry_preset.is_some() {
-            self.commit_universal_and_close(reason)
-        } else {
-            self.close_data_input(reason)
-        };
+        // Universal buffers its draft and commits only via OK; every other
+        // exit (including physical keys) drops it, mirroring field flows
+        // (which never synthesize text on exit either).
+        let close = self.close_data_input(reason);
         if escape {
             return close;
         }
@@ -550,12 +546,11 @@ impl App {
         task
     }
 
-    /// Circle steps back to the chooser on field flows (preset `None`),
-    /// keeping typed context. Direct preset flows (universal tiles) have no
-    /// chooser to return to, so every exit commits the buffered draft
-    /// exactly like Done: field hosts already hold committed text, and the
-    /// universal equivalent of "nothing is ever lost" is copy + close +
-    /// auto-paste. Empty drafts make the commit a silent no-op.
+    /// Circle steps back to the chooser on field flows (preset `None`) and
+    /// dismisses on direct preset flows (no chooser to return to). Exits
+    /// never commit: the only commit path is Enter/Done. Universal drafts
+    /// are dropped on cancel, mirroring how field exits never synthesize
+    /// host text.
     fn back_from_method(&mut self, reason: &'static str) -> Task<Message> {
         if self.data_input.entry_preset.is_none() {
             crate::platform::trace::event(
@@ -569,17 +564,18 @@ impl App {
             self.data_input.nav_epoch = self.data_input.nav_epoch.wrapping_add(1);
             Task::none()
         } else {
-            self.commit_universal_and_close(reason)
+            self.close_data_input(reason)
         }
     }
 
-    /// Universal exit path: commit the buffered draft (copy + auto-paste),
-    /// mirroring Done. The copy skips empty drafts; the delayed paste no-ops
-    /// when a shell screen owns the screen, leaving the text on the
+    /// Universal OK path: commit the buffered draft (copy + auto-paste).
+    /// Used only by the confirm key (Enter/OK); every other universal exit
+    /// drops the draft. The copy skips empty drafts; the delayed paste
+    /// no-ops when a shell screen owns the screen, leaving the text on the
     /// clipboard for a manual paste.
-    pub(crate) fn commit_universal_and_close(&mut self, reason: &'static str) -> Task<Message> {
+    pub(crate) fn commit_universal_and_close(&mut self) -> Task<Message> {
         self.apply_data_input_enter()
-            .chain(self.close_data_input(reason))
+            .chain(self.close_data_input("preset_enter"))
             .chain(self.schedule_universal_paste())
     }
 
@@ -625,11 +621,10 @@ impl App {
                     DataInputKey::Space => outputs.push(Output::Space),
                     DataInputKey::Backspace => outputs.push(Output::Backspace),
                     DataInputKey::Enter => {
-                        task = task.chain(self.apply_data_input_enter());
                         if self.data_input.entry_preset.is_some() {
-                            task = task
-                                .chain(self.close_data_input("preset_enter"))
-                                .chain(self.schedule_universal_paste());
+                            task = task.chain(self.commit_universal_and_close());
+                        } else {
+                            task = task.chain(self.apply_data_input_enter());
                         }
                     }
                     DataInputKey::Layer => self.data_input.state.keyboard.toggle_layer(),
@@ -665,11 +660,10 @@ impl App {
                 task = task.chain(self.apply_caret_right());
             }
             PadButton::Options => {
-                task = task.chain(self.apply_data_input_enter());
                 if self.data_input.entry_preset.is_some() {
-                    task = task
-                        .chain(self.close_data_input("preset_enter"))
-                        .chain(self.schedule_universal_paste());
+                    task = task.chain(self.commit_universal_and_close());
+                } else {
+                    task = task.chain(self.apply_data_input_enter());
                 }
             }
             // A finished keyboard commit dismisses the session; pre-commit
