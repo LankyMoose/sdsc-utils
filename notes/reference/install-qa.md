@@ -125,9 +125,31 @@ activation in a console session fails at load
 (`Dictation error: failed to load onnxruntime.dll ... (0x800700C1)`,
 `osk.dictation.error` in trace, `speech: prewarm failed` / `sherpa worker
 error` in app.log). `qa_speech_install.py` asserts install + update only and
-never starts recognition. Do not read an activation error in a
-`*-installed-*` console session as an app regression without checking that
-the runtime under `<session-data>/lib/sherpa/runtimes/` is real first.
+never starts recognition. The console flags stub payloads in the server
+log, on the dashboard speech pill (`STUB (activation fails)`), and on
+`console.speech.stub`; `qa_speech_activate.py` asserts the exact stub error
+so a *changed* failure still fails loudly. Do not read an activation error
+in a `*-installed-*` console session as an app regression without checking
+that the runtime under `<session-data>/lib/sherpa/runtimes/` is real first.
+
+Seed working fixtures from the local store (one copy, ~100 MB) and point
+the loopback at them; console sessions then serve a runtime that actually
+loads, and activation reaches Started:
+
+```bash
+python scripts/qa_speech_seed_fixtures.py --real
+SDSC_SHERPA_QA_RUNTIME_DIR=<temp>/opencode/qa-rt-real \
+SDSC_SHERPA_QA_MODEL_DIR=<temp>/opencode/qa-md-real \
+  python scripts/qa_speech_activate.py
+```
+
+`--real` copies the newest `runtime-*` + model from
+`%APPDATA%\sdsc-utils\lib\sherpa` (override with `--runtime-src` /
+`--model-src`); `--runtime-dir` / `--model-dir` choose the fixture target
+(defaults are the `qa-rt` / `qa-md` dirs the matrix uses). Real-mode
+activation needs a default audio input device on the host. The console's
+`App & launch` card shows the active session ID — pass it to `logs.py`
+(`--session <qa-session-id>`) to read that session's trace.
 
 ## Update, cancel, and settings
 

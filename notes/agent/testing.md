@@ -183,6 +183,8 @@ remain available when the binary is built. See
 | Browser input/IME/OSK | `qa_browser_input.py`, `qa_browser_osk.py`, `qa_osk_visual.py` |
 | Browser actions/popups | `qa_browser_actions.py`, `qa_browser_popup.py` |
 | Redraw/animation | `qa_idle_redraw.py --scenario ... --assert`, `qa_browser_cursor.py` |
+| Speech install/update | `qa_speech_install.py` (loopback qa-1 → qa-2; install-shape only, never activates) |
+| Speech activation | `qa_speech_activate.py` (installs loopback DLC, launches Dictation, asserts `started` on real fixtures / exact stub error on stubs) |
 | HID/links/battery | manual matrix in [controller.md](controller.md) |
 | Shell transition | `qa_home_visual.py` frozen pose + PS stress |
 

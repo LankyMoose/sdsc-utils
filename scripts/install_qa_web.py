@@ -263,6 +263,57 @@ def engine_appdata_present(appdata: Path) -> bool:
     return (root / "cef-engine" / "libcef.dll").is_file()
 
 
+def speech_payload_stub_note() -> str | None:
+    """Detect install-shape stub payloads in the built loopback downloads.
+
+    Stub fixtures (a few text bytes) pass presence checks, install, verify,
+    and receipt cleanly, but any real STT activation fails at LoadLibrary
+    (0x800700C1). Returns a human-readable caution when the built artifacts
+    cannot be genuine, else None. Inspects the built downloads (not the
+    fixture dirs) so console restarts report the same note.
+    """
+    runtime_archive = DOWNLOADS / "sherpa-runtime.tar.bz2"
+    if runtime_archive.is_file():
+        try:
+            with tarfile.open(runtime_archive, "r:bz2") as tf:
+                for name in ("onnxruntime.dll", "sherpa-onnx-c-api.dll"):
+                    try:
+                        member = tf.getmember(name)
+                    except KeyError:
+                        return f"loopback runtime tarball lacks {name}"
+                    if member.size < 1_000_000:
+                        return (
+                            f"speech fixtures are stubs ({name} is "
+                            f"{member.size:,} bytes, not a real build) — installs "
+                            "pass but STT activation fails at load (0x800700C1); "
+                            "run qa_speech_seed_fixtures.py --real for working STT"
+                        )
+                    reader = tf.extractfile(member)
+                    if reader is None or reader.read(2) != b"MZ":
+                        return (
+                            f"speech fixtures are stubs ({name} is not a PE DLL) — "
+                            "installs pass but STT activation fails at load "
+                            "(0x800700C1); run qa_speech_seed_fixtures.py --real "
+                            "for working STT"
+                        )
+        except (tarfile.TarError, OSError) as err:
+            return f"loopback runtime tarball unreadable: {err}"
+    model_dir = DOWNLOADS / "sherpa"
+    if model_dir.is_dir():
+        for pattern in ("encoder*.onnx", "decoder*.onnx", "joiner*.onnx"):
+            matches = sorted(model_dir.glob(pattern))
+            if not matches:
+                return f"loopback model set lacks {pattern}"
+            if matches[0].stat().st_size < 65_536:
+                return (
+                    f"speech fixtures are stubs ({matches[0].name} is "
+                    f"{matches[0].stat().st_size:,} bytes, not a real model) — "
+                    "installs pass but STT activation fails; run "
+                    "qa_speech_seed_fixtures.py --real for working STT"
+                )
+    return None
+
+
 def _find_prefixed(files: list[Path], prefix: str, suffix: str) -> Path | None:
     """Deterministic pick mirroring `find_one` (lexicographically smallest)."""
     matches = sorted(
@@ -707,6 +758,22 @@ class Console:
             }
         if runtime is not None or model is not None:
             self.speech = {"runtime": runtime, "model": model}
+            self._note_speech_stub()
+
+    def _note_speech_stub(self) -> None:
+        """Flag install-shape stub payloads on the dashboard state.
+
+        Must be called with the console lock held. The stub note is
+        dashboard-only (`api_state` passes `self.speech` through verbatim);
+        the app-facing manifests in `speech_manifests()` pick explicit keys.
+        """
+        note = speech_payload_stub_note()
+        if self.speech is not None:
+            self.speech["stub"] = note is not None
+            self.speech["stub_note"] = note or ""
+        if note:
+            self.log(f"WARNING: {note}")
+            print(f"install_qa_web WARNING: {note}")
 
     def ensure_speech(self):
         """Build loopback sherpa payloads from fixtures (or reuse them).
@@ -783,6 +850,7 @@ class Console:
         with self.lock:
             if speech:
                 self.speech = speech
+                self._note_speech_stub()
 
     def _stage_speech_appdata(self, appdata: Path):
         """Preinstall the speech stack: versioned runtime + model dirs with
@@ -1589,7 +1657,7 @@ function render(){
   const rt = S.speech && S.speech.runtime;
   const md = S.speech && S.speech.model;
   $('speech-status').textContent = (rt || md)
-    ? `${rt ? Math.round(rt.bytes / 1048576) + ' MB runtime' : 'no runtime'} · ${md ? md.files.length + ' model files' : 'no model'}`
+    ? `${rt ? Math.round(rt.bytes / 1048576) + ' MB runtime' : 'no runtime'} · ${md ? md.files.length + ' model files' : 'no model'}${S.speech && S.speech.stub ? ' · STUB (activation fails)' : ''}`
     : 'not built';
   $('envline').textContent =
     `app ${S.version} · engine ${S.engine_version || '?'} · CEF ${S.cef ? 'found' : 'missing'}${S.msix_mock ? ' · MSIX mock' : ''}`;
