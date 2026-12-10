@@ -12,6 +12,19 @@ update flows without touching the real user data.
 python scripts/install_qa_web.py --open          # http://127.0.0.1:8765/
 ```
 
+Speech fixtures default to install-shape stubs (see below); to serve a
+runtime that actually loads, point the console at the genuine store files:
+
+```bash
+SDSC_SHERPA_QA_RUNTIME_DIR=%APPDATA%\sdsc-utils\lib\sherpa\runtimes\<runtime-ver> \
+SDSC_SHERPA_QA_MODEL_DIR=%APPDATA%\sdsc-utils\lib\sherpa\models\<model-id> \
+  python scripts/install_qa_web.py               # no --open: dashboard is at the URL anyway
+```
+
+Store-direct fixtures always track the installed version and survive
+reboots (no 100 MB copy to go stale). The dashboard speech pill reports
+`STUB (activation fails)` while stubs are served.
+
 Everything lives under `target/install-qa/` (gitignored): staged portable
 zips, the CEF DLC zip, installed copies, and private `APPDATA` dirs.
 

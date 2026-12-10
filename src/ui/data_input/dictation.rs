@@ -141,10 +141,7 @@ pub fn body(state: &DictationState) -> Element<'static, super::DataInputMessage>
         }
         DictationPhase::NoSpeech => {
             col = col.push(text("No speech recognized.").size(14.0).color(theme::INK));
-            col = col.push(action_rows(
-                state.selected,
-                &["Retry", "Back to input method"],
-            ));
+            col = col.push(action_rows(state.selected, &["Retry", "Back"]));
         }
         DictationPhase::Error(err) => {
             col = col.push(
@@ -152,10 +149,7 @@ pub fn body(state: &DictationState) -> Element<'static, super::DataInputMessage>
                     .size(13.0)
                     .color(theme::DANGER),
             );
-            col = col.push(action_rows(
-                state.selected,
-                &["Retry", "Back to input method"],
-            ));
+            col = col.push(action_rows(state.selected, &["Retry", "Back"]));
         }
     }
 
