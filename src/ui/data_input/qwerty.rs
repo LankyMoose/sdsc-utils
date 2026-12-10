@@ -129,11 +129,21 @@ pub const GRID_COLS: usize = 12;
 
 impl QwertyKeyboard {
     pub fn new() -> Self {
-        Self::default()
+        let mut keyboard = Self::default();
+        keyboard.reset();
+        keyboard
     }
 
     pub fn reset(&mut self) {
-        self.focus = 0;
+        // Initial focus is the first character key, not Esc: opening the
+        // keyboard must type on first Cross, matching the pre-grid layout.
+        // Esc stays one Left step away (with row wrap to Bksp beyond it).
+        self.focus = self
+            .rows()
+            .iter()
+            .flat_map(|row| row.iter())
+            .position(|key| matches!(key, DataInputKey::Char(_)))
+            .unwrap_or(0);
     }
 
     pub fn rows(&self) -> &'static [&'static [DataInputKey]] {
@@ -260,30 +270,26 @@ mod tests {
     #[test]
     fn focus_wraps_rows_and_layers_stay_in_range() {
         let mut qwerty = QwertyKeyboard::new();
-        assert_eq!(qwerty.focus_key(), DataInputKey::Esc);
-        qwerty.move_focus(Dir::Right);
         assert_eq!(qwerty.focus_key(), DataInputKey::Char('q'));
+        // Esc sits left of Q; Left wraps past it to Bksp.
         qwerty.move_focus(Dir::Left);
         assert_eq!(qwerty.focus_key(), DataInputKey::Esc);
+        qwerty.move_focus(Dir::Left);
+        assert_eq!(qwerty.focus_key(), DataInputKey::Backspace);
         // Right column runs Bksp -> Enter -> ! -> caret-right down the grid.
-        let mut right = QwertyKeyboard::new();
-        for _ in 0..11 {
-            right.move_focus(Dir::Right);
-        }
-        assert_eq!(right.focus_key(), DataInputKey::Backspace);
-        right.move_focus(Dir::Down);
-        assert_eq!(right.focus_key(), DataInputKey::Enter);
-        right.move_focus(Dir::Down);
+        qwerty.move_focus(Dir::Down);
+        assert_eq!(qwerty.focus_key(), DataInputKey::Enter);
+        qwerty.move_focus(Dir::Down);
         // Row 2 has 10 keys; column clamps to its last key.
-        assert_eq!(right.focus_key(), DataInputKey::Char('!'));
-        right.move_focus(Dir::Down);
-        assert_eq!(right.focus_key(), DataInputKey::CaretRight);
-        right.move_focus(Dir::Up);
-        assert_eq!(right.focus_key(), DataInputKey::Char('v'));
-        right.toggle_layer();
-        assert_eq!(right.layer, Layer::Symbol);
-        assert!(right.focus < right.key_count());
-        assert_eq!(DataInputKey::Layer.label(right.layer), "&123");
+        assert_eq!(qwerty.focus_key(), DataInputKey::Char('!'));
+        qwerty.move_focus(Dir::Down);
+        assert_eq!(qwerty.focus_key(), DataInputKey::CaretRight);
+        qwerty.move_focus(Dir::Up);
+        assert_eq!(qwerty.focus_key(), DataInputKey::Char('v'));
+        qwerty.toggle_layer();
+        assert_eq!(qwerty.layer, Layer::Symbol);
+        assert!(qwerty.focus < qwerty.key_count());
+        assert_eq!(DataInputKey::Layer.label(qwerty.layer), "&123");
     }
 
     #[test]
@@ -291,20 +297,20 @@ mod tests {
         let mut qwerty = QwertyKeyboard::new();
         qwerty.move_focus(Dir::Down);
         qwerty.move_focus(Dir::Right);
-        assert_ne!(qwerty.focus_key(), DataInputKey::Esc);
+        assert_ne!(qwerty.focus_key(), DataInputKey::Char('q'));
         qwerty.reset();
-        assert_eq!(qwerty.focus_key(), DataInputKey::Esc);
+        assert_eq!(qwerty.focus_key(), DataInputKey::Char('q'));
     }
 
     #[test]
     fn focus_pos_tracks_rows_and_cols() {
         let mut qwerty = QwertyKeyboard::new();
-        assert_eq!(qwerty.focus_pos(), (0, 0));
+        assert_eq!(qwerty.focus_pos(), (0, 1));
         qwerty.move_focus(Dir::Down);
         qwerty.move_focus(Dir::Right);
         qwerty.move_focus(Dir::Right);
-        assert_eq!(qwerty.focus_pos(), (1, 2));
-        assert_eq!(qwerty.focus_key(), DataInputKey::Char('s'));
+        assert_eq!(qwerty.focus_pos(), (1, 3));
+        assert_eq!(qwerty.focus_key(), DataInputKey::Char('d'));
     }
 
     #[test]

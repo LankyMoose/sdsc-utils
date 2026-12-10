@@ -826,14 +826,14 @@ mod tests {
         assert!(state.open);
         assert_eq!(state.host_label, "Browser page");
         assert_eq!(state.mode, DataInputMode::Keyboard);
-        // Esc sits at index 0; Right steps onto Q.
-        assert_eq!(state.keyboard.key(), DataInputKey::Esc);
-        state.keyboard.move_focus(Dir::Right);
+        // Q is the initial focus; Right steps onto W.
         assert_eq!(state.keyboard.key(), DataInputKey::Char('q'));
+        state.keyboard.move_focus(Dir::Right);
+        assert_eq!(state.keyboard.key(), DataInputKey::Char('w'));
         state.close();
         assert!(!state.open);
         assert_eq!(state.host_label, "");
-        assert_eq!(state.keyboard.key(), DataInputKey::Esc);
+        assert_eq!(state.keyboard.key(), DataInputKey::Char('q'));
     }
 
     #[test]
@@ -865,10 +865,10 @@ mod tests {
         let mut state = DataInputState::new();
         state.open("Browser page", Some(DataInputMethod::Keyboard));
         state.keyboard.move_focus(Dir::Down);
-        assert_eq!(state.keyboard.key(), DataInputKey::Shift);
+        assert_eq!(state.keyboard.key(), DataInputKey::Char('a'));
         state.keyboard.toggle_layer();
         assert_eq!(state.keyboard.layer(), Layer::Symbol);
-        assert_eq!(state.keyboard.key(), DataInputKey::Char('!'));
+        assert_eq!(state.keyboard.key(), DataInputKey::Char('@'));
         assert!(state.keyboard.qwerty.focus < state.keyboard.qwerty.key_count());
     }
 

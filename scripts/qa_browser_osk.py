@@ -94,8 +94,7 @@ def run(exe: Path, root: Path, page: Path, keep: bool) -> tuple[bool, str]:
         # second Cross activates the focused Keyboard method.
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
-        # Esc is the initial focus; Right steps onto Q, Cross types it.
-        {"app": "browser", "action": "pad.dir", "params": {"dir": "right"}},
+        # Focus starts on Q; Cross types it.
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
         # Move right Q -> W and type W.
         {"app": "browser", "action": "pad.dir", "params": {"dir": "right"}},
