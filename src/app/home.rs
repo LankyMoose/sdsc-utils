@@ -1084,6 +1084,7 @@ impl App {
                     crate::controller::hid::diag::diag_info(
                         "ui-diag: home Browser requested but engine not installed",
                     );
+                    self.apply_nav_cue(NavCue::Action);
                     self.home_state.open_apps_menu(0);
                     return Task::none();
                 }
@@ -1122,6 +1123,7 @@ impl App {
                     crate::controller::hid::diag::diag_info(
                         "ui-diag: home Dictation requested but not installed",
                     );
+                    self.apply_nav_cue(NavCue::Action);
                     self.home_state.open_apps_menu(1);
                     return Task::none();
                 }
