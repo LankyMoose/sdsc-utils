@@ -920,6 +920,8 @@ impl App {
             self.session.prefs.ui_haptics_strength,
             self.install_policy.limit(),
             self.session.prefs.home_auto_open,
+            self.session.prefs.universal_input_default,
+            self.session.prefs.universal_input_apps.len(),
         );
         self.home_state.show_all_controllers = self.session.prefs.show_all_controllers;
         self.home_state.download_cap_available = !crate::platform::packaged::is_packaged();
@@ -952,11 +954,14 @@ impl App {
     }
 
     /// Confirm the focused Home settings row. Selectors open their dropdown;
-    /// toggles flip; sliders take a coarse step.
+    /// toggles flip; sliders take a coarse step. The overrides row clears
+    /// every per-app delivery choice (R3 can re-add them one game at a time).
     fn home_settings_confirm(&mut self) -> Task<Message> {
         let row = self.home_state.settings_focus;
         match row {
-            home_view::SETTINGS_AUTO_OPEN | home_view::SETTINGS_DOWNLOAD => {
+            home_view::SETTINGS_AUTO_OPEN
+            | home_view::SETTINGS_DOWNLOAD
+            | home_view::SETTINGS_TEXT_INPUT => {
                 self.play_home_settings_cue(row, UiSoundKind::Action);
                 self.home_state.open_settings_menu(row);
                 Task::none()
@@ -989,6 +994,18 @@ impl App {
                 self.sync_home_settings();
                 task
             }
+            home_view::SETTINGS_INPUT_OVERRIDES => {
+                if self.session.prefs.universal_input_apps.is_empty() {
+                    return Task::none();
+                }
+                self.session.prefs.clear_app_osk_overrides();
+                self.save_prefs();
+                self.apply_action_outcome(ActionOutcome::Accepted {
+                    cue: NavCue::Action,
+                });
+                self.sync_home_settings();
+                Task::none()
+            }
             _ => Task::none(),
         }
     }
@@ -1011,6 +1028,12 @@ impl App {
             }
             home_view::HomeSettingChoice::DownloadLimit(limit) => {
                 self.apply_install_download_limit(limit);
+                Task::none()
+            }
+            home_view::HomeSettingChoice::InputDelivery(mode) => {
+                self.session.prefs.universal_input_default = mode;
+                self.save_prefs();
+                self.sync_home_settings();
                 Task::none()
             }
         }
@@ -1058,7 +1081,10 @@ impl App {
                 self.play_home_settings_cue(row, UiSoundKind::Nav);
                 self.apply_ui_haptics_strength(next)
             }
-            home_view::SETTINGS_AUTO_OPEN | home_view::SETTINGS_DOWNLOAD => return Task::none(),
+            home_view::SETTINGS_AUTO_OPEN
+            | home_view::SETTINGS_DOWNLOAD
+            | home_view::SETTINGS_TEXT_INPUT
+            | home_view::SETTINGS_INPUT_OVERRIDES => return Task::none(),
             _ => return Task::none(),
         };
         self.sync_home_settings();

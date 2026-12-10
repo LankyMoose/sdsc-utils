@@ -2,7 +2,7 @@
 
 <!-- check-docs: allow-missing -->
 
-**Status:** open · **Last verified:** 2026-12-10 (spike slice 1 landed behind flag)
+**Status:** open · **Last verified:** 2026-12-11 (buffered default + per-app immediate opt-in landed)
 **When to read:** moving universal keyboard/dictation out of the dedicated
 overlay window into the single shell HWND, changing shell activation,
 backdrop, or topmost behavior for input, or touching the PS
@@ -80,10 +80,10 @@ two-window protocol.
   overlay HWND until universal proves the pattern. Two window paths
   temporarily coexist; do not regress field flows.
 - ~~Changing universal commit semantics~~ — superseded 2026-12-10 by user
-  decision: immediate input is now the universal default (each key sends a
-  real keystroke; OK submits + closes; Circle/PS/Esc leave typed text;
-  copy stays as a manual fallback, auto-paste is skipped). Quiet runs keep
-  the legacy buffer + auto-paste path. The 12-column grid is unchanged.
+  decision, then re-scoped 2026-12-11: buffered is the default (draft, OK
+  commits, dismiss drops); immediate is a per-app opt-in (`OskDelivery`,
+  R3 toggle, Settings default). Quiet runs always buffer. The 12-column
+  grid is unchanged.
 - A new consent gate, new DLC work, or STT backend changes.
 
 ## Current baseline (code)
@@ -205,7 +205,20 @@ two-window protocol.
    stays as a manual fallback but auto-paste is skipped (it would
    duplicate). Quiet/automated runs and non-Windows keep the legacy buffer
    path and never inject (headless QA unchanged). Needs a real-game manual
-   pass: focus restore per key, keys landing in chat, no fallback steal.
+   pass (per mode): buffered focus steal + commit paste; immediate focus
+   restore per key, keys landing in chat, no fallback steal.
+   **Buffered default + per-app immediate (2026-12-11, user decision):**
+   immediate reverts to opt-in — `OskDelivery` (`domain/osk.rs`) resolves
+   per app (exe-basename override from the pre-shell HWND, else the global
+   `universal_input_default`; quiet/non-Windows always buffer). Buffered
+   steals focus (overlay shows activating; in-shell keeps the foreground
+   path); immediate keeps no-activate + per-key restore. R3 flips the mode
+   in-card and persists the override (global default when the app is
+   unknown); flipping buffered→immediate parks the draft as a pinned
+   suggestion chip (typing discards it, flipping back restores it);
+   immediate mode omits the buffer row. Browser hosts stay Immediate
+   (live), Launcher stays Buffered. Home Settings → Text input owns the
+   default dropdown + overrides clear.
 2. **Backdrop + dismiss:** scrim stays up for universal; backdrop click ==
    PS dismiss; Circle/PS/Home flows unchanged in meaning.
 3. **Session wiring:** preset opens render in-shell; `suspended` shrinks

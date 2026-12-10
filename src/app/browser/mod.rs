@@ -6,6 +6,7 @@
 //! See `notes/agent/browser.md` for the engine/cursor contract.
 
 use crate::browser::engine::EngineHandle;
+use crate::domain::osk::OskDelivery;
 use crate::domain::pad::{NavAction, NavStepper, PadAction, PadButton, PadButtonAction, PadId};
 #[cfg(debug_assertions)]
 use crate::platform::app_log;
@@ -218,6 +219,11 @@ impl crate::app::data_input::DataInputSession for BrowserPageDataInputSession {
         app.browser_text_enter();
         iced::Task::none()
     }
+
+    /// Browser page input stays live (immediate): keys apply straight to CEF.
+    fn delivery(&self) -> OskDelivery {
+        OskDelivery::Immediate
+    }
 }
 
 /// Data-input text session for the Browser URL well.
@@ -259,6 +265,11 @@ impl crate::app::data_input::DataInputSession for BrowserUrlDataInputSession {
 
     fn enter(&mut self, app: &mut super::App) -> iced::Task<super::Message> {
         app.commit_browser_url_edit()
+    }
+
+    /// The URL well stays live (immediate): edits apply to the draft well.
+    fn delivery(&self) -> OskDelivery {
+        OskDelivery::Immediate
     }
 
     fn on_close(&mut self, app: &mut super::App, reason: &str) -> iced::Task<super::Message> {

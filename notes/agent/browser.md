@@ -197,13 +197,17 @@ dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
   commit dismisses the session (never loops back to the chooser); pre-commit
   Circle steps back to the chooser on field flows, dismisses on direct presets.
   Overlay cards are compact and centered (Home-like) with method icons.
-- Home Apps exposes universal Keyboard/Dictation tiles with an immediate
-  session: each key is sent to the pre-shell app (captured when Home opened
-  over it, usually a game) as a real keystroke, so text lands like a
-  physical keyboard. The commit copy stays as a manual-paste fallback; there
-  is no auto-paste (it would duplicate). Quiet/automated runs keep the
-  legacy buffered + auto-paste path and never inject. No OS key injection
-  beyond keystrokes and the legacy paste chord.
+- Home Apps exposes universal Keyboard/Dictation tiles with a buffered
+  session by default: keystrokes accumulate in the on-card draft (the shell
+  takes focus, so the game pauses), OK copies + closes + auto-pastes into
+  the pre-shell app (captured when Home opened over it, usually a game),
+  and Circle/PS/Esc drop the draft. Immediate delivery is an opt-in per
+  game (R3 in-card toggle, managed in Home Settings → Text input): every
+  key is sent to the game as a real keystroke instead, OK submits + closes
+  with no auto-paste (the commit copy stays as a manual fallback), and
+  exiting leaves already-typed text in place. Quiet/automated runs and
+  non-Windows builds always buffer and never inject. No OS key injection
+  beyond immediate keystrokes and the paste chord.
 - Dictation installs from its own Home tile app menu (Triangle → Install /
   Cancel / Uninstall / Update / Info), not from Home Settings: one Install
   action runs two steps (engine runtime, then speech model) with step-labeled
@@ -218,21 +222,25 @@ dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
   Shift + letters + `,` + Enter on row two, centered `z…!` on row three,
   `&123` + wide Space + `<` `>` on the bottom; symbols mirror with digits
   and `!…+` / `;…/` rows) with Lucide center icons and pad-binding badges
-  on the action keys — no footer hint row, no superscript digits. The
+  on the action keys — no superscript digits. A slim universal-only footer
+  carries the delivery mode chip + R3 flip hint. The
   overlay caret inserts/deletes at position (L1/R1 move it). Universal
   sessions label the confirm key **OK**
   (copy + close with a restorable clipboard fallback); field
-  sessions keep **Enter**. Immediate input is the universal default: every
-  key is also sent to the pre-shell game as a real keystroke (`SendInput`
-  Unicode/VK — the first key restores the game to the foreground, later
-  keys find it already there), so the game receives text like a physical
-  keyboard. OK/Enter submits (sends Return) and closes; Circle/PS/Esc close
-  leaving already-typed text in place (nothing is buffered to drop). The
-  full draft is still copied on commit as a manual-paste fallback, but no
-  auto-paste is scheduled — it would duplicate the text already typed.
-  Quiet/automated runs keep the legacy buffer + copy + auto-paste path and
-  never inject OS input (so headless QA keeps proving the buffer/trace
-  contract); non-Windows builds do the same. PS on a bare desktop parks the
+  sessions keep **Enter**. Delivery is per app (`OskDelivery`,
+  `domain/osk.rs`): universal defaults to Buffered — type into the buffer,
+  OK commits (copy + auto-paste), Circle/PS/Esc drop the draft — with an
+  Immediate opt-in per game (R3 toggle): every key is sent to the game as
+  a real keystroke (`SendInput` Unicode/VK, first key restores the game to
+  the foreground), OK submits (sends Return) + closes with no auto-paste
+  (the commit copy stays as a manual fallback), and exits leave typed text
+  in place. Flipping buffered→immediate parks the draft as a pinned
+  suggestion chip (typing discards it, flipping back restores it);
+  immediate mode omits the buffer row (the game is the display). Browser
+  hosts stay Immediate (live edits); Launcher stays Buffered
+  (draft + confirm). Quiet/automated runs and non-Windows always buffer
+  and never inject OS input (headless QA keeps proving the buffer/trace
+  contract). PS on a bare desktop parks the
   session instead of closing it; the next PS resumes it verbatim with
   topmost re-asserted (`data_input.suspend/resume`).
   A background page losing focus closes field
@@ -262,7 +270,9 @@ dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
   [navigation.md](navigation.md). No auto-insert, no trailing space.
 - Do not make keys mouse-clickable. `osk.*` trace names and the
   `osk-shot-*.png` / `osk.screenshot` / `osk.open` QA strings are wire-stable
-  for the existing scripts; new events use the `data_input.*` prefix.
+  for the existing scripts; new events use the `data_input.*` prefix
+  (`data_input.delivery.flip`, `data_input.universal.send`; `osk.open`
+  carries `delivery` + `exe`).
 
 ### Page IME
 

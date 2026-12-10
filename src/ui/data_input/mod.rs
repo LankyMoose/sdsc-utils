@@ -21,6 +21,7 @@ pub const LABEL_LAUNCHER_MANUAL_TITLE: &str = "Shortcut title";
 pub const LABEL_LAUNCHER_MANUAL_ARGS: &str = "Shortcut arguments";
 pub const LABEL_UNIVERSAL: &str = "System input";
 
+use crate::domain::osk::OskDelivery;
 use crate::domain::pad::{NavAction, PadId};
 use crate::ui::face::FaceButton;
 use crate::ui::{svg_icon, theme};
@@ -156,6 +157,10 @@ pub struct KeyboardState {
     pub suggestions: Vec<String>,
     /// Strip focus index. `None` means the QWERTY grid owns focus.
     pub suggest_focus: Option<usize>,
+    /// Parked buffered draft, shown as a pinned suggestion chip. Set when an
+    /// R3 flip leaves buffered mode with unsent text; typing anything in
+    /// immediate mode discards it; flipping back restores it into the draft.
+    pub stashed: Option<String>,
     /// One-shot caps: the next committed letter types uppercase, then this
     /// clears. Toggled from the Shift key; only character commits consume it.
     pub shift_armed: bool,
@@ -172,6 +177,7 @@ impl KeyboardState {
         self.caret = 0;
         self.suggestions.clear();
         self.suggest_focus = None;
+        self.stashed = None;
         self.shift_armed = false;
     }
 
@@ -252,6 +258,26 @@ impl KeyboardState {
         self.clamp_caret();
     }
 
+    /// Take the display buffer, resetting caret/suggestions/focus (R3 flip
+    /// out of buffered mode). The stash is managed separately by the caller.
+    pub fn take_typed(&mut self) -> String {
+        let taken = std::mem::take(&mut self.typed_context);
+        self.caret = 0;
+        self.suggestions.clear();
+        self.suggest_focus = None;
+        taken
+    }
+
+    /// Replace the display buffer, moving the caret to the end (R3 flip back
+    /// restoring the stash). Suggestions are recomputed by the caller.
+    pub fn set_typed(&mut self, text: String) {
+        self.typed_context = text;
+        self.caret = self.typed_context.chars().count();
+        self.suggestions.clear();
+        self.suggest_focus = None;
+        self.clamp_caret();
+    }
+
     /// Current word prefix: text after the last space/newline before the caret.
     pub fn current_prefix(&self) -> &str {
         let at = self
@@ -266,7 +292,8 @@ impl KeyboardState {
     }
 
     /// Recompute completions for the trailing prefix. Drops a stale strip
-    /// focus that no longer points at a row.
+    /// focus that no longer points at a row. A pinned stash chip occupies
+    /// effective index 0, shifting completions by one.
     pub fn refresh_suggestions(&mut self, predictor: &crate::predict::Predictor) {
         let prefix = self.current_prefix();
         self.suggestions = if prefix.is_empty() {
@@ -275,19 +302,24 @@ impl KeyboardState {
             predictor.suggest(prefix, SUGGESTION_LIMIT)
         };
         if let Some(i) = self.suggest_focus
-            && i >= self.suggestions.len()
+            && i >= self.strip_len()
         {
             self.suggest_focus = None;
         }
     }
 
+    /// Effective strip length: pinned stash chip plus completions.
+    pub fn strip_len(&self) -> usize {
+        self.suggestions.len() + usize::from(self.stashed.is_some())
+    }
+
     /// Enter the strip from the grid, mapping the grid column onto a cell.
     pub fn suggest_enter(&mut self, col: usize, row_len: usize) {
-        if self.suggestions.is_empty() {
+        if self.strip_len() == 0 {
             return;
         }
         let row_len = row_len.max(1);
-        let idx = (col * self.suggestions.len() / row_len).min(self.suggestions.len() - 1);
+        let idx = (col * self.strip_len() / row_len).min(self.strip_len() - 1);
         self.suggest_focus = Some(idx);
     }
 
@@ -307,7 +339,7 @@ impl KeyboardState {
                 true
             }
             Dir::Right => {
-                if idx + 1 >= self.suggestions.len() {
+                if idx + 1 >= self.strip_len() {
                     return false;
                 }
                 self.suggest_focus = Some(idx + 1);
@@ -356,6 +388,15 @@ pub struct DataInputState {
     pub select: ModeSelectState,
     pub keyboard: KeyboardState,
     pub dictation: DictationState,
+    /// How committed text reaches its target. Universal sessions resolve it
+    /// per app (override else global default); Browser pins Immediate,
+    /// Launcher pins Buffered. The keyboard view omits the buffer row in
+    /// universal Immediate mode (the game is the display).
+    pub delivery: OskDelivery,
+    /// Lowercase exe basename the universal delivery was resolved for, if
+    /// the pre-shell foreground could be identified. Drives the R3 toggle
+    /// (per-app override) and the `osk.open` trace.
+    pub delivery_exe: Option<String>,
 }
 
 impl DataInputState {
@@ -368,6 +409,8 @@ impl DataInputState {
             select: ModeSelectState::new(),
             keyboard: KeyboardState::new(),
             dictation: DictationState::new(),
+            delivery: OskDelivery::Buffered,
+            delivery_exe: None,
         }
     }
 
@@ -385,6 +428,8 @@ impl DataInputState {
         self.open = false;
         self.host_label = "";
         self.entry_preset = None;
+        self.delivery = OskDelivery::Buffered;
+        self.delivery_exe = None;
         self.reset_substates();
         self.mode = DataInputMode::ModeSelect;
     }
@@ -418,7 +463,9 @@ impl Default for DataInputState {
 
 /// Full-window overlay root: transparent around a bottom-centered input card.
 /// Keys are static (non-interactive); the pad session drives state. The
-/// keyboard view has no header row — just buffer, suggestions, grid.
+/// keyboard view has no header row — buffer (omitted when universal
+/// Immediate: the game is the display), suggestions with a pinned stash
+/// chip, grid, then a delivery footer on universal sessions.
 pub fn view(state: &DataInputState) -> Element<'static, DataInputMessage> {
     if !state.open {
         return space().into();
@@ -545,12 +592,22 @@ fn mode_select_body(select: &ModeSelectState) -> Element<'static, DataInputMessa
 fn keyboard_body(state: &DataInputState) -> Element<'static, DataInputMessage> {
     let keyboard = &state.keyboard;
     let universal = state.entry_preset.is_some();
+    // Immediate mode omits the buffer row: the game is the display, and the
+    // on-card buffer would be a stale mirror. Field sessions always keep it.
+    let live = universal && state.delivery == OskDelivery::Immediate;
     let mut body_col = column![].spacing(8).width(Fill);
-    body_col = body_col.push(buffer_field(keyboard));
-    if !keyboard.suggestions.is_empty() {
+    if !live {
+        body_col = body_col.push(buffer_field(keyboard));
+    }
+    if keyboard.stashed.is_some() || !keyboard.suggestions.is_empty() {
         body_col = body_col.push(suggestion_row(keyboard));
     }
     body_col = body_col.push(qwerty_body(keyboard, universal));
+    // Universal-only delivery footer: mode chip + R3 flip hint. This row
+    // owns the toggle affordance; the grid keeps its pad badges.
+    if universal {
+        body_col = body_col.push(delivery_footer(state.delivery));
+    }
     body_col.into()
 }
 
@@ -699,13 +756,56 @@ fn qwerty_body(keyboard: &KeyboardState, universal: bool) -> Element<'static, Da
 /// Pad-button footer shared by every overlay mode: face-glyph clusters like
 /// the Launcher/Home footers instead of a text-only hint string. The
 /// Options button has no face glyph; it renders as a ringed "≡".
+/// A pinned stash chip leads the strip at effective index 0; completions
+/// follow shifted by one (see [`KeyboardState::strip_len`]).
 fn suggestion_row(keyboard: &KeyboardState) -> Element<'static, DataInputMessage> {
     let mut line = row![].spacing(8).width(Fill).align_y(Alignment::Center);
+    if let Some(stashed) = &keyboard.stashed {
+        line = line.push(stash_cell(stashed, keyboard.suggest_focus == Some(0)));
+    }
+    let offset = usize::from(keyboard.stashed.is_some());
     for (idx, word) in keyboard.suggestions.iter().enumerate() {
-        let focused = keyboard.suggest_focus == Some(idx);
+        let focused = keyboard.suggest_focus == Some(idx + offset);
         line = line.push(suggestion_cell(word, focused));
     }
     line.into()
+}
+
+/// Parked buffered draft, kept visible while immediate. Committing it
+/// re-sends the full text; typing anything else discards it.
+fn stash_cell(stashed: &str, focused: bool) -> Element<'static, DataInputMessage> {
+    let label = if stashed.chars().count() > 12 {
+        format!("↩ {}…", stashed.chars().take(11).collect::<String>())
+    } else {
+        format!("↩ {stashed}")
+    };
+    container(text(label).size(15.0).color(if focused {
+        theme::BASE_BG
+    } else {
+        theme::ACCENT
+    }))
+    .padding([10, 12])
+    .width(Fill)
+    .style(move |_| candidate_row_style(focused))
+    .into()
+}
+
+/// Slim universal-only footer: delivery mode chip + R3 flip hint.
+fn delivery_footer(delivery: OskDelivery) -> Element<'static, DataInputMessage> {
+    let chip: Element<'static, DataInputMessage> =
+        container(text(delivery.label()).size(12.0).color(theme::INK))
+            .padding([4, 10])
+            .style(|_| buffer_field_style())
+            .into();
+    row![
+        chip,
+        space().width(Fill),
+        text("R3 switch input mode").size(12.0).color(theme::MUTED),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Fill)
+    .into()
 }
 
 fn suggestion_cell(word: &str, focused: bool) -> Element<'static, DataInputMessage> {
@@ -1047,6 +1147,72 @@ mod tests {
         state.keyboard.push_typed("the");
         state.keyboard.refresh_suggestions(&predictor);
         state.keyboard.suggest_enter(0, 10);
+        let _ = view(&state);
+    }
+
+    #[test]
+    fn take_and_set_typed_move_the_display_buffer() {
+        let mut keyboard = KeyboardState::new();
+        keyboard.push_typed("hi there");
+        assert_eq!(keyboard.take_typed(), "hi there");
+        assert_eq!(keyboard.typed_context, "");
+        assert_eq!(keyboard.caret, 0);
+        assert!(keyboard.suggestions.is_empty());
+        assert_eq!(keyboard.suggest_focus, None);
+        keyboard.set_typed("yo".to_string());
+        assert_eq!(keyboard.typed_context, "yo");
+        assert_eq!(keyboard.caret, 2);
+    }
+
+    #[test]
+    fn stashed_chip_shifts_strip_indices() {
+        let predictor = test_predictor();
+        let mut keyboard = KeyboardState::new();
+        keyboard.push_typed("the");
+        keyboard.refresh_suggestions(&predictor);
+        assert_eq!(keyboard.strip_len(), 2);
+        // Park the buffer: strip now leads with the stash chip.
+        keyboard.stashed = Some("hello".to_string());
+        keyboard.refresh_suggestions(&predictor);
+        assert_eq!(keyboard.strip_len(), 3);
+        keyboard.suggest_enter(0, 10);
+        assert_eq!(keyboard.suggest_focus, Some(0));
+        // Right walks the stash then the completions.
+        assert!(keyboard.suggest_move(Dir::Right));
+        assert_eq!(keyboard.suggest_focus, Some(1));
+        assert!(keyboard.suggest_move(Dir::Right));
+        assert_eq!(keyboard.suggest_focus, Some(2));
+        assert!(!keyboard.suggest_move(Dir::Right));
+        // Dropping the stash re-seats a stale focus.
+        keyboard.stashed = None;
+        keyboard.refresh_suggestions(&predictor);
+        assert_eq!(keyboard.suggest_focus, None);
+    }
+
+    #[test]
+    fn close_clears_delivery_and_stash() {
+        let mut state = DataInputState::new();
+        state.open("System input", Some(DataInputMethod::Keyboard));
+        state.delivery = OskDelivery::Immediate;
+        state.delivery_exe = Some("game.exe".to_string());
+        state.keyboard.stashed = Some("parked".to_string());
+        state.close();
+        assert_eq!(state.delivery, OskDelivery::Buffered);
+        assert_eq!(state.delivery_exe, None);
+        assert_eq!(state.keyboard.stashed, None);
+    }
+
+    #[test]
+    fn immediate_universal_view_omits_nothing_it_cannot_compose() {
+        // Universal Immediate drops the buffer row and shows the mode chip;
+        // stash or not, the card must still compose.
+        let mut state = DataInputState::new();
+        state.open("System input", Some(DataInputMethod::Keyboard));
+        state.delivery = OskDelivery::Immediate;
+        let _ = view(&state);
+        state.keyboard.stashed = Some("hello".to_string());
+        let _ = view(&state);
+        state.delivery = OskDelivery::Buffered;
         let _ = view(&state);
     }
 }

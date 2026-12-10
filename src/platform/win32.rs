@@ -28,6 +28,7 @@ pub const WS_THICKFRAME: isize = 0x0004_0000;
 pub const WS_EX_NOACTIVATE: isize = 0x0800_0000;
 pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNOACTIVATE: i32 = 4;
+pub const SW_SHOW: i32 = 5;
 pub const HWND_TOP: isize = 0;
 pub const HWND_TOPMOST: isize = -1;
 pub const HWND_NOTOPMOST: isize = -2;
@@ -47,6 +48,8 @@ pub const VK_BACK: u8 = 0x08;
 pub const VK_RETURN: u8 = 0x0D;
 pub const VK_LEFT: u8 = 0x25;
 pub const VK_RIGHT: u8 = 0x27;
+/// `OpenProcess` access right for reading the image path only.
+pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 /// Disable DWM open/close/minimize transitions for a window.
 pub const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
 pub const SWP_FRAMECHANGED: u32 = 0x0020;
@@ -240,6 +243,27 @@ pub unsafe fn apply_noactivate_exstyle(hwnd: isize, topmost: bool) {
     }
 }
 
+/// Clear the non-activating style so the window can take focus (buffered
+/// overlay presentation steals focus so the game pauses).
+///
+/// # Safety
+/// `hwnd` must be a valid Win32 window handle owned by this process.
+pub unsafe fn clear_noactivate_exstyle(hwnd: isize) {
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, style & !WS_EX_NOACTIVATE);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
 /// Pin `hwnd` to the top of the topmost band without activating it.
 ///
 /// # Safety
@@ -314,6 +338,15 @@ unsafe extern "system" {
     ) -> i32;
     pub fn RedrawWindow(hwnd: isize, rect: *const Rect, region: isize, flags: u32) -> i32;
     pub fn SendInput(c_inputs: u32, p_inputs: *mut SendInputEntry, cb_size: i32) -> u32;
+    pub fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    pub fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+    pub fn QueryFullProcessImageNameW(
+        process: isize,
+        flags: u32,
+        name: *mut u16,
+        size: *mut u32,
+    ) -> i32;
+    pub fn CloseHandle(handle: isize) -> i32;
     pub fn EnumDisplayMonitors(
         hdc: isize,
         clip: *const Rect,

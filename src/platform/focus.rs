@@ -131,3 +131,45 @@ pub fn send_virtual_key(vk: u8) {
         let _ = vk;
     }
 }
+
+/// Lowercase exe basename owning `hwnd` (e.g. `"eldenring.exe"`), for the
+/// per-app OSK delivery map. `None` when the owner cannot be resolved
+/// (unknown handle, denied query, non-Windows): callers fall back to the
+/// global default delivery.
+pub fn exe_basename_for_hwnd(hwnd: isize) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use crate::platform::win32;
+        // SAFETY: opaque HWND from `GetForegroundWindow`; the pid/handle are
+        // closed or fail cleanly, never dereferenced.
+        unsafe {
+            let mut pid = 0u32;
+            if win32::GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == 0 {
+                return None;
+            }
+            let process = win32::OpenProcess(win32::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process == 0 {
+                return None;
+            }
+            let mut name = vec![0u16; 1024];
+            let mut size = name.len() as u32;
+            let ok = win32::QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut size);
+            win32::CloseHandle(process);
+            if ok == 0 {
+                return None;
+            }
+            let path = String::from_utf16_lossy(&name[..size as usize]);
+            let base = path
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            (!base.is_empty()).then_some(base)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        None
+    }
+}

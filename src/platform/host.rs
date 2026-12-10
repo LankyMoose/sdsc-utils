@@ -202,6 +202,38 @@ pub fn set_no_activate(hwnd: isize, topmost: bool) {
     }
 }
 
+/// Clear the non-activating style so the window can take focus (buffered
+/// overlay presentation steals focus so the game pauses).
+pub fn set_activating(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        // SAFETY: same contract as [`show_window`]: opaque HWND from a
+        // `window::run` closure on the UI thread; clears the ex-style bit.
+        unsafe {
+            crate::platform::win32::clear_noactivate_exstyle(hwnd);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
+/// Show a window with activation (buffered presentation).
+pub fn show_activating(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        // SAFETY: same contract as [`show_window`].
+        unsafe {
+            crate::platform::win32::ShowWindow(hwnd, crate::platform::win32::SW_SHOW);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
 /// Move `hwnd` from the primary to the first secondary monitor (debug quiet
 /// mode: windows never activate on creation; see
 /// [`crate::platform::debug_quiet`]).

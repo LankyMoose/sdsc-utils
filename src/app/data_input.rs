@@ -10,6 +10,7 @@
 //! scripts (`qa_browser_osk.py`, `qa_launcher_osk.py`, `qa_osk_visual.py`)
 //! and replay plans. New events use the `data_input.*` prefix.
 
+use crate::domain::osk::OskDelivery;
 #[cfg(debug_assertions)]
 use crate::domain::pad::PadSample;
 use crate::domain::pad::{DataInputSlot, NavAction, PadAction, PadButton, PadButtonAction};
@@ -47,6 +48,19 @@ pub(crate) trait DataInputSession {
         let _ = (app, reason);
         Task::none()
     }
+    /// Pinned delivery for field hosts. Browser sessions stay Immediate
+    /// (live host updates); Launcher stays Buffered. Universal sessions
+    /// ignore this and resolve per app at open.
+    fn delivery(&self) -> OskDelivery {
+        OskDelivery::Buffered
+    }
+    /// Take any buffered text out of the session (R3 flip to immediate
+    /// stashes it as a suggestion). Default: sessions without a buffer.
+    fn take_buffered_text(&mut self, _app: &mut App) -> Option<String> {
+        None
+    }
+    /// Replace the session buffer (R3 flip back restores the stash).
+    fn set_buffered_text(&mut self, _app: &mut App, _text: String) {}
     /// Escape-key close reason. URL editing uses cancel semantics.
     fn keyboard_close_reason(&self, _app: &App, _escape: bool) -> &'static str {
         "keyboard"
@@ -98,21 +112,11 @@ pub(crate) fn universal_in_shell_enabled() -> bool {
         .unwrap_or(false)
 }
 
-/// Immediate universal input: each key is sent to the focused game as a real
-/// keystroke instead of buffering for an OK commit. Default everywhere real
-/// input runs (release + manual debug builds); quiet/automated runs and
-/// non-Windows keep the legacy buffer + clipboard path so QA never injects
-/// OS input. Field sessions already apply every key to their host directly,
-/// so this only changes the universal (clipboard) session.
-pub(crate) fn universal_immediate_input() -> bool {
-    #[cfg(windows)]
-    {
-        !crate::platform::debug_quiet::enabled()
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+/// Effective universal delivery for the live session (resolved at open from
+/// the per-app override or the global default; quiet/non-Windows always
+/// buffer so automation never injects OS input).
+pub(crate) fn universal_live(app: &App) -> bool {
+    app.data_input.state.delivery == OskDelivery::Immediate
 }
 
 /// Universal session for Home Apps: no in-app field exists, so committed text
@@ -145,7 +149,7 @@ impl DataInputSession for UniversalDataInputSession {
             .map(|(i, _)| i)
             .unwrap_or(self.draft.len());
         self.draft.insert_str(at, text);
-        if universal_immediate_input() {
+        if universal_live(app) {
             // Immediate: the key is already in the game like a real
             // keypress; the draft stays as the on-card display mirror.
             send_immediate_keystrokes(app, text, "text");
@@ -167,7 +171,7 @@ impl DataInputSession for UniversalDataInputSession {
         if let Some(start) = self.draft[..at].char_indices().last().map(|(i, _)| i) {
             self.draft.drain(start..at);
         }
-        if universal_immediate_input() {
+        if universal_live(app) {
             send_immediate_key(app, crate::platform::focus::VK_BACK, "backspace");
         }
         let _ = app;
@@ -175,7 +179,7 @@ impl DataInputSession for UniversalDataInputSession {
     }
 
     fn enter(&mut self, app: &mut App) -> Task<Message> {
-        if universal_immediate_input() {
+        if universal_live(app) {
             // Immediate: submit in the game like a real Enter key. The full
             // draft is still copied as a manual-paste fallback (no auto-paste:
             // the game already received every key).
@@ -185,10 +189,19 @@ impl DataInputSession for UniversalDataInputSession {
     }
 
     fn commit_candidate(&mut self, app: &mut App, text: &str) -> Task<Message> {
-        if universal_immediate_input() {
+        if universal_live(app) {
             send_immediate_keystrokes(app, text, "dictation");
         }
         copy_universal_draft(app, text.to_string())
+    }
+
+    fn take_buffered_text(&mut self, _app: &mut App) -> Option<String> {
+        let taken = std::mem::take(&mut self.draft);
+        (!taken.is_empty()).then_some(taken)
+    }
+
+    fn set_buffered_text(&mut self, _app: &mut App, text: String) {
+        self.draft = text;
     }
 }
 
@@ -375,6 +388,33 @@ impl App {
         ));
     }
 
+    /// Resolve the universal delivery for this session and record it (plus
+    /// the identified exe) on state for the view, session routing, and
+    /// trace. Quiet/automated runs and non-Windows always buffer so
+    /// automation never injects OS input.
+    fn resolve_universal_delivery(&mut self) {
+        #[cfg(not(windows))]
+        {
+            self.data_input.state.delivery = OskDelivery::Buffered;
+            self.data_input.state.delivery_exe = None;
+            return;
+        }
+        #[cfg(windows)]
+        {
+            if crate::platform::debug_quiet::enabled() {
+                self.data_input.state.delivery = OskDelivery::Buffered;
+                self.data_input.state.delivery_exe = None;
+                return;
+            }
+            let exe = self
+                .pre_shell_foreground
+                .and_then(crate::platform::focus::exe_basename_for_hwnd);
+            let mode = self.session.prefs.resolve_osk_delivery(exe.as_deref());
+            self.data_input.state.delivery = mode;
+            self.data_input.state.delivery_exe = exe;
+        }
+    }
+
     /// Open system data input for a text session. `preset` skips the chooser
     /// (`Some(Keyboard/Dictation)` runs that method directly); `None` shows
     /// the ModeSelect chooser first. The session owns routing and close
@@ -394,6 +434,17 @@ impl App {
         self.universal_return.take();
         self.data_input.suspended = None;
         self.data_input.context = session.context();
+        // Delivery resolves before open so `osk.open` carries it. Universal:
+        // per-app override (exe from the pre-shell foreground) else the
+        // global default, forced Buffered in quiet/non-Windows. Field
+        // sessions pin theirs (Browser Immediate, Launcher Buffered).
+        let field_delivery = session.delivery();
+        if preset.is_some() {
+            self.resolve_universal_delivery();
+        } else {
+            self.data_input.state.delivery = field_delivery;
+            self.data_input.state.delivery_exe = None;
+        }
         // Warm the recognizer pool while the user chooses/types; the first
         // dictation then starts without the full model-load cost.
         crate::speech::prewarm_current_model();
@@ -416,6 +467,15 @@ impl App {
                 )
                 .field("kind", self.data_input.context.kind.as_str())
                 .field("hotwords", self.data_input.context.hotwords.len() as i64)
+                .field("delivery", self.data_input.state.delivery.label())
+                .field(
+                    "exe",
+                    self.data_input
+                        .state
+                        .delivery_exe
+                        .clone()
+                        .unwrap_or_default(),
+                )
                 .emit();
         } else {
             self.data_input.state.host_label = label;
@@ -480,10 +540,12 @@ impl App {
             });
         // In-place swap keeps the window visible and the shared backdrop
         // raised (the tile arms `shell_opening` so `close_home` raises
-        // instead of exiting). No hide/show, no foreground steal, no
-        // backdrop dip — `switch_shell_mode` re-claims Full from Full.
-        // `on_shell_present` / `on_shell_focus_fallback` still skip the
-        // foreground steal while this session is live (see `shell.rs`).
+        // instead of exiting). No hide/show, no foreground steal on the
+        // swap itself, no backdrop dip — `switch_shell_mode` re-claims
+        // Full from Full. Buffered keeps the shell foreground; immediate
+        // restores the game on the first keystroke (`send_immediate_*`
+        // paths). The present/focus fallbacks still skip the steal while an
+        // immediate session is live (see `shell.rs`).
         let show = self.activate_shell_mode(crate::app::shell::ShellScreen::Home, cover);
         if self.data_input.state.mode == DataInputMode::Dictation {
             self.data_input.state.dictation.reset();
@@ -532,8 +594,16 @@ impl App {
         }
         self.data_input.pending_show = false;
         crate::controller::hid::diag::diag_info("ui-diag: data_input window open");
+        // Buffered universal steals focus (the game pauses); immediate keeps
+        // the no-activate presentation so the game keeps it. Field sessions
+        // always keep the no-activate path.
+        let show = if self.universal_buffered_overlay() {
+            crate::ui::layout::show_overlay_activating(id)
+        } else {
+            crate::ui::layout::show_overlay_without_activate(id)
+        };
         crate::ui::layout::disable_window_transitions(id)
-            .chain(crate::ui::layout::show_overlay_without_activate(id))
+            .chain(show)
             .chain(window::set_level(id, window::Level::AlwaysOnTop))
             .chain(crate::ui::layout::invalidate_window(id))
     }
@@ -545,9 +615,23 @@ impl App {
         if self.data_input.pending_show {
             return Task::none();
         }
+        // Same buffered/immediate split as the initial open.
+        let show = if self.universal_buffered_overlay() {
+            crate::ui::layout::show_overlay_activating(id)
+        } else {
+            crate::ui::layout::show_overlay_without_activate(id)
+        };
         window::set_level(id, window::Level::AlwaysOnTop)
-            .chain(crate::ui::layout::show_overlay_without_activate(id))
+            .chain(show)
             .chain(crate::ui::layout::invalidate_window(id))
+    }
+
+    /// True while a buffered universal session owns the overlay: it shows
+    /// activating (steals focus) instead of no-activate.
+    fn universal_buffered_overlay(&self) -> bool {
+        self.data_input.entry_preset.is_some()
+            && self.data_input.state.open
+            && self.data_input.state.delivery == OskDelivery::Buffered
     }
 
     pub(crate) fn close_data_input(&mut self, reason: &'static str) -> Task<Message> {
@@ -813,7 +897,7 @@ impl App {
                     if keyboard.suggest_move(direction) {
                         self.play_ui_cue(UiSoundKind::Nav);
                     }
-                } else if direction == Dir::Up && !keyboard.suggestions.is_empty() {
+                } else if direction == Dir::Up && keyboard.strip_len() != 0 {
                     let (row, col) = keyboard.qwerty.focus_pos();
                     if row == 0 {
                         let row_len = keyboard.qwerty.rows()[0].len();
@@ -859,8 +943,8 @@ impl App {
     /// Circle steps back to the chooser on field flows (preset `None`),
     /// keeping typed context. Direct preset flows (universal tiles) have no
     /// chooser to return to, so the overlay dismisses and Home reopens.
-    /// Exits never commit: OK is the only universal commit path, mirroring
-    /// how field exits never synthesize host text.
+    /// Buffered exits drop the draft; immediate exits leave already-typed
+    /// text in the game.
     fn back_from_method(&mut self, reason: &'static str) -> Task<Message> {
         if self.data_input.entry_preset.is_none() {
             crate::platform::trace::event(
@@ -878,11 +962,105 @@ impl App {
         }
     }
 
-    /// Universal OK path: commit the buffered draft (copy + auto-paste).
-    /// Used only by the confirm key (Enter/OK); every other universal exit
-    /// drops the draft. The copy skips empty drafts; the delayed paste
-    /// no-ops when a shell screen owns the screen, leaving the text on the
-    /// clipboard for a manual paste.
+    /// R3 flips the universal delivery mode in place and persists it for
+    /// the current app (or the global default when the app is unknown).
+    /// Buffered → immediate parks the draft as a suggestion chip (typing
+    /// discards it; flipping back restores it). Immediate → buffered
+    /// restores a parked draft, else clears the live mirror (already
+    /// delivered — keeping it would duplicate on OK). Buffered re-asserts
+    /// focus ownership (the game may hold it after immediate typing).
+    fn flip_universal_delivery(&mut self) -> Task<Message> {
+        if self.data_input.entry_preset.is_none() || !self.data_input.state.open {
+            return Task::none();
+        }
+        #[cfg(not(windows))]
+        {
+            return Task::none();
+        }
+        #[cfg(windows)]
+        {
+            if crate::platform::debug_quiet::enabled() {
+                return Task::none();
+            }
+        }
+        let new_mode = self.data_input.state.delivery.flip();
+        if new_mode == OskDelivery::Immediate {
+            let mut stashed: Option<String> = None;
+            if let Some(mut session) = self.data_input.session.take() {
+                stashed = session.take_buffered_text(self);
+                self.data_input.session = Some(session);
+            }
+            let display = self.data_input.state.keyboard.take_typed();
+            if stashed.is_none() && !display.is_empty() {
+                stashed = Some(display);
+            }
+            self.data_input.state.keyboard.stashed = stashed.filter(|s| !s.is_empty());
+            self.refresh_suggestions();
+        } else if let Some(parked) = self.data_input.state.keyboard.stashed.take() {
+            self.data_input.state.keyboard.set_typed(parked.clone());
+            if let Some(mut session) = self.data_input.session.take() {
+                session.set_buffered_text(self, parked);
+                self.data_input.session = Some(session);
+            }
+            self.refresh_suggestions();
+        } else {
+            self.data_input.state.keyboard.take_typed();
+            if let Some(mut session) = self.data_input.session.take() {
+                let _ = session.take_buffered_text(self);
+                self.data_input.session = Some(session);
+            }
+        }
+        self.data_input.state.delivery = new_mode;
+        self.data_input.nav_epoch = self.data_input.nav_epoch.wrapping_add(1);
+        if let Some(exe) = self.data_input.state.delivery_exe.clone() {
+            self.session.prefs.set_app_osk_delivery(&exe, new_mode);
+        } else {
+            self.session.prefs.universal_input_default = new_mode;
+        }
+        self.save_prefs();
+        crate::platform::trace::event(
+            crate::platform::trace::Lane::Platform,
+            "data_input.delivery.flip",
+        )
+        .field("mode", new_mode.label())
+        .field(
+            "exe",
+            self.data_input
+                .state
+                .delivery_exe
+                .clone()
+                .unwrap_or_default(),
+        )
+        .emit();
+        crate::controller::hid::diag::diag_info(format!(
+            "ui-diag: universal delivery flip mode={new_mode} exe={:?}",
+            self.data_input.state.delivery_exe,
+        ));
+        if new_mode == OskDelivery::Buffered {
+            return self.reassert_shell_focus_for_buffered();
+        }
+        Task::none()
+    }
+
+    /// Re-assert focus ownership after flipping (back) to buffered: the game
+    /// may hold the foreground after immediate typing. No-op in quiet runs.
+    fn reassert_shell_focus_for_buffered(&mut self) -> Task<Message> {
+        if universal_in_shell_enabled() && self.data_input.state.open {
+            if let Some(id) = self.shell_window {
+                return crate::ui::layout::force_shell_foreground(id);
+            }
+            return Task::none();
+        }
+        if let Some(id) = self.data_input.window {
+            return crate::ui::layout::show_overlay_activating(id)
+                .chain(crate::ui::layout::invalidate_window(id));
+        }
+        Task::none()
+    }
+
+    /// Universal OK path. Buffered: commit the draft (copy + auto-paste).
+    /// Immediate: submit in the game (Return already sent) and close with
+    /// no paste. Used only by the confirm key (Enter/OK).
     pub(crate) fn commit_universal_and_close(&mut self) -> Task<Message> {
         if universal_in_shell_enabled() && self.data_input.entry_preset.is_some() {
             self.log_universal_foreground("commit");
@@ -958,7 +1136,7 @@ impl App {
             },
             // Direct bindings (badges): Square = Bksp, Triangle = Space,
             // L3 = Shift, L2 = layer, L1/R1 = caret, Options = Enter,
-            // Circle = back.
+            // R3 = delivery flip (universal only), Circle = back.
             PadButton::Square => outputs.push(Output::Backspace),
             PadButton::Triangle => outputs.push(Output::Space),
             PadButton::L3 => {
@@ -977,6 +1155,13 @@ impl App {
                     task = task.chain(self.commit_universal_and_close());
                 } else {
                     task = task.chain(self.apply_data_input_enter());
+                }
+            }
+            PadButton::R3 => {
+                // Delivery flip is universal-only: field hosts have no
+                // per-app identity to persist it under.
+                if self.data_input.entry_preset.is_some() {
+                    task = task.chain(self.flip_universal_delivery());
                 }
             }
             // A finished keyboard commit dismisses the session; pre-commit
@@ -1005,7 +1190,7 @@ impl App {
         }
         // Immediate universal: move the game's caret too, so the on-card
         // mirror and the game stay in step.
-        if self.data_input.entry_preset.is_some() && universal_immediate_input() {
+        if self.data_input.entry_preset.is_some() && universal_live(self) {
             send_immediate_key(self, crate::platform::focus::VK_LEFT, "caret");
         }
         Task::none()
@@ -1020,7 +1205,7 @@ impl App {
         if self.data_input.state.host_label == crate::ui::data_input::LABEL_BROWSER_PAGE {
             self.browser_text_caret("ArrowRight");
         }
-        if self.data_input.entry_preset.is_some() && universal_immediate_input() {
+        if self.data_input.entry_preset.is_some() && universal_live(self) {
             send_immediate_key(self, crate::platform::focus::VK_RIGHT, "caret");
         }
         Task::none()
@@ -1036,14 +1221,38 @@ impl App {
 
     /// Commit the focused suggestion's remainder, if the strip owns focus.
     /// Returns None when the grid owns focus (normal key path applies).
+    /// A pinned stash chip at effective index 0 re-sends the full parked
+    /// text instead of a completion remainder.
     fn commit_suggestion_if_focused(&mut self) -> Option<Task<Message>> {
         let idx = self.data_input.state.keyboard.suggest_focus?;
+        if self.data_input.state.keyboard.stashed.is_some() && idx == 0 {
+            let text = self
+                .data_input
+                .state
+                .keyboard
+                .stashed
+                .take()
+                .unwrap_or_default();
+            if text.is_empty() {
+                return None;
+            }
+            crate::platform::trace::event(
+                crate::platform::trace::Lane::Platform,
+                "osk.predict.commit",
+            )
+            .field("index", 0)
+            .field("len", text.chars().count() as i64)
+            .field("stashed", true)
+            .emit();
+            return Some(self.apply_data_input_text(&text));
+        }
+        let offset = usize::from(self.data_input.state.keyboard.stashed.is_some());
         let word = self
             .data_input
             .state
             .keyboard
             .suggestions
-            .get(idx)
+            .get(idx.saturating_sub(offset))
             .cloned()?;
         let prefix = self
             .data_input
@@ -1079,6 +1288,12 @@ impl App {
             .field("target", self.data_input.state.host_label)
             .field("text", text)
             .emit();
+        // Typing anything new in immediate mode discards the parked stash
+        // (the user moved on). The stash commit path takes it first, so this
+        // no-ops there.
+        if self.data_input.entry_preset.is_some() && universal_live(self) {
+            self.data_input.state.keyboard.stashed = None;
+        }
         let Some(mut session) = self.data_input.session.take() else {
             return Task::none();
         };
@@ -1093,6 +1308,10 @@ impl App {
         crate::platform::trace::event(crate::platform::trace::Lane::Platform, "osk.backspace")
             .field("target", self.data_input.state.host_label)
             .emit();
+        // Same parked-stash rule as typing: editing discards it.
+        if self.data_input.entry_preset.is_some() && universal_live(self) {
+            self.data_input.state.keyboard.stashed = None;
+        }
         let Some(mut session) = self.data_input.session.take() else {
             return Task::none();
         };
@@ -1176,11 +1395,12 @@ impl App {
 
     /// Fire the buffered paste shortly after a universal commit, once focus
     /// has settled on the dismissed overlay. No-ops via the handler when
-    /// nothing was buffered (field flows never buffer). Immediate input skips
-    /// this entirely: every key already reached the game, so an auto-paste
-    /// would duplicate the text (the OK copy stays as a manual fallback).
+    /// nothing was buffered (field flows never buffer). Immediate delivery
+    /// skips this entirely: every key already reached the game, so an
+    /// auto-paste would duplicate the text (the OK copy stays as a manual
+    /// fallback).
     fn schedule_universal_paste(&self) -> Task<Message> {
-        if universal_immediate_input() {
+        if universal_live(self) {
             return Task::none();
         }
         Task::perform(super::delay(std::time::Duration::from_millis(150)), |_| {

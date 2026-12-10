@@ -401,6 +401,37 @@ pub fn show_overlay_without_activate<Message: Send + 'static>(id: window::Id) ->
     show_toast_without_activate(id)
 }
 
+/// Show a system overlay *with* activation (buffered mode steals focus so
+/// the game pauses). Clears the no-activate style first; quiet mode keeps
+/// the no-activate path so automation never takes focus.
+pub fn show_overlay_activating<Message: Send + 'static>(id: window::Id) -> Task<Message> {
+    #[cfg(windows)]
+    if crate::platform::debug_quiet::enabled() {
+        return quiet_show(id, true);
+    }
+    #[cfg(windows)]
+    {
+        window::run(id, move |window| {
+            use window::raw_window_handle::RawWindowHandle;
+
+            let Ok(handle) = window.window_handle() else {
+                return;
+            };
+            let RawWindowHandle::Win32(win32_handle) = handle.as_raw() else {
+                return;
+            };
+            let hwnd = win32_handle.hwnd.get();
+            host::set_activating(hwnd);
+            host::show_activating(hwnd);
+        })
+        .discard()
+    }
+    #[cfg(not(windows))]
+    {
+        window::set_mode(id, window::Mode::Windowed)
+    }
+}
+
 /// Re-assert toast topmost (e.g. after Settings / Home / popup open or close).
 pub fn set_toast_topmost<Message: Send + 'static>(id: window::Id) -> Task<Message> {
     #[cfg(windows)]
