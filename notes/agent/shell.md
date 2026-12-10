@@ -80,9 +80,10 @@ Browser, not an overlay on top of them.
   the sole live controller. See
   [toast-troubleshooting.md](../reference/toast-troubleshooting.md).
 - **Pre-shell foreground:** when Home opens over a hidden shell, the current
-  foreground HWND is remembered. Universal data-input commits restore it and
-  auto-paste; if no shell/overlay owns the screen the paste is skipped and the
-  clipboard stays available for a manual paste.
+  foreground HWND is remembered. Universal commits restore it and auto-paste
+  (legacy quiet path); immediate universal input restores it per keystroke
+  instead and types directly. If no shell/overlay owns the screen the paste
+  is skipped and the clipboard stays available for a manual paste.
 - Home is controller/keyboard only. Clicking the backdrop acts like Circle.
 
 ### Launcher

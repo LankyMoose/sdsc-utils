@@ -98,6 +98,23 @@ pub(crate) fn universal_in_shell_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Immediate universal input: each key is sent to the focused game as a real
+/// keystroke instead of buffering for an OK commit. Default everywhere real
+/// input runs (release + manual debug builds); quiet/automated runs and
+/// non-Windows keep the legacy buffer + clipboard path so QA never injects
+/// OS input. Field sessions already apply every key to their host directly,
+/// so this only changes the universal (clipboard) session.
+pub(crate) fn universal_immediate_input() -> bool {
+    #[cfg(windows)]
+    {
+        !crate::platform::debug_quiet::enabled()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Universal session for Home Apps: no in-app field exists, so committed text
 /// is copied to the clipboard for pasting into whichever app (usually a game)
 /// holds focus. The overlay never activates, so focus never leaves that app.
@@ -128,6 +145,11 @@ impl DataInputSession for UniversalDataInputSession {
             .map(|(i, _)| i)
             .unwrap_or(self.draft.len());
         self.draft.insert_str(at, text);
+        if universal_immediate_input() {
+            // Immediate: the key is already in the game like a real
+            // keypress; the draft stays as the on-card display mirror.
+            send_immediate_keystrokes(app, text, "text");
+        }
         Task::none()
     }
 
@@ -145,17 +167,68 @@ impl DataInputSession for UniversalDataInputSession {
         if let Some(start) = self.draft[..at].char_indices().last().map(|(i, _)| i) {
             self.draft.drain(start..at);
         }
+        if universal_immediate_input() {
+            send_immediate_key(app, crate::platform::focus::VK_BACK, "backspace");
+        }
         let _ = app;
         Task::none()
     }
 
     fn enter(&mut self, app: &mut App) -> Task<Message> {
+        if universal_immediate_input() {
+            // Immediate: submit in the game like a real Enter key. The full
+            // draft is still copied as a manual-paste fallback (no auto-paste:
+            // the game already received every key).
+            send_immediate_key(app, crate::platform::focus::VK_RETURN, "enter");
+        }
         copy_universal_draft(app, std::mem::take(&mut self.draft))
     }
 
     fn commit_candidate(&mut self, app: &mut App, text: &str) -> Task<Message> {
+        if universal_immediate_input() {
+            send_immediate_keystrokes(app, text, "dictation");
+        }
         copy_universal_draft(app, text.to_string())
     }
+}
+
+/// Best-effort real keystroke delivery for immediate universal input: restore
+/// the pre-shell game to the foreground (the first key moves focus off the
+/// shell; later keys find it already there), then inject the text. The shell
+/// stays visible topmost throughout; pad routing is HID-based and unaffected
+/// by focus. Traced as `data_input.universal.send` (additive; the legacy
+/// `universal.copy` trace is kept as the manual-paste fallback witness).
+fn send_immediate_keystrokes(app: &App, text: &str, kind: &'static str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(hwnd) = app.pre_shell_foreground {
+        let _ = crate::platform::focus::restore_foreground(hwnd);
+    }
+    let accepted = crate::platform::focus::send_text(text);
+    crate::platform::trace::event(
+        crate::platform::trace::Lane::Platform,
+        "data_input.universal.send",
+    )
+    .field("kind", kind)
+    .field("len", text.chars().count() as i64)
+    .field("accepted", accepted as i64)
+    .emit();
+}
+
+/// Same delivery for a single virtual key (Backspace/Enter/caret arrows).
+fn send_immediate_key(app: &App, vk: u8, kind: &'static str) {
+    if let Some(hwnd) = app.pre_shell_foreground {
+        let _ = crate::platform::focus::restore_foreground(hwnd);
+    }
+    crate::platform::focus::send_virtual_key(vk);
+    crate::platform::trace::event(
+        crate::platform::trace::Lane::Platform,
+        "data_input.universal.send",
+    )
+    .field("kind", kind)
+    .field("len", 1)
+    .emit();
 }
 
 /// Copy a universal result to the clipboard and buffer it for focus restore +
@@ -385,7 +458,16 @@ impl App {
             self.data_input.window.is_none(),
             "universal in-shell must never allocate the overlay window"
         );
-        if !self.home_visible && !self.browser_visible && !self.launcher_visible {
+        // Keep the earlier pre-shell capture from `open_home_inner` (the
+        // game): at this point Home has closed its flags but the window is
+        // still fading, so the foreground is still the shell — capturing
+        // now would store the shell instead of the game. Only capture when
+        // the shell is truly hidden (game in the foreground).
+        if self.shell_hidden
+            && !self.home_visible
+            && !self.browser_visible
+            && !self.launcher_visible
+        {
             self.pre_shell_foreground = crate::platform::focus::foreground_window();
         }
         self.log_universal_foreground("open");
@@ -396,25 +478,13 @@ impl App {
                 width: 1920.0,
                 height: 1080.0,
             });
-        // Focus parity with the overlay flow requires hide-then-show: the
-        // closing Home must actually hide (game regains the foreground)
-        // before the shell re-shows no-activate. `activate_shell_mode`
-        // would otherwise defer to an in-place switch that keeps the window
-        // (and the stolen foreground) visible throughout. Snap-hide here;
-        // the exit fade is spike UX debt, not a focus proof.
-        let snap_hide = if self.home_closing() || self.pending_shell_mode.is_some() {
-            crate::controller::hid::diag::diag_info(
-                "ui-diag: universal shell snap-hide before no-activate show",
-            );
-            self.hide_shell_window()
-        } else {
-            Task::none()
-        };
-        // Present the shared shell no-activate; `on_shell_present` /
-        // `on_shell_focus_fallback` skip the foreground steal while this
-        // session is live (see `shell.rs`).
-        let show =
-            snap_hide.chain(self.activate_shell_mode(crate::app::shell::ShellScreen::Home, cover));
+        // In-place swap keeps the window visible and the shared backdrop
+        // raised (the tile arms `shell_opening` so `close_home` raises
+        // instead of exiting). No hide/show, no foreground steal, no
+        // backdrop dip — `switch_shell_mode` re-claims Full from Full.
+        // `on_shell_present` / `on_shell_focus_fallback` still skip the
+        // foreground steal while this session is live (see `shell.rs`).
+        let show = self.activate_shell_mode(crate::app::shell::ShellScreen::Home, cover);
         if self.data_input.state.mode == DataInputMode::Dictation {
             self.data_input.state.dictation.reset();
             return show.chain(self.start_data_input_dictation());
@@ -933,6 +1003,11 @@ impl App {
         if self.data_input.state.host_label == crate::ui::data_input::LABEL_BROWSER_PAGE {
             self.browser_text_caret("ArrowLeft");
         }
+        // Immediate universal: move the game's caret too, so the on-card
+        // mirror and the game stay in step.
+        if self.data_input.entry_preset.is_some() && universal_immediate_input() {
+            send_immediate_key(self, crate::platform::focus::VK_LEFT, "caret");
+        }
         Task::none()
     }
 
@@ -944,6 +1019,9 @@ impl App {
             .emit();
         if self.data_input.state.host_label == crate::ui::data_input::LABEL_BROWSER_PAGE {
             self.browser_text_caret("ArrowRight");
+        }
+        if self.data_input.entry_preset.is_some() && universal_immediate_input() {
+            send_immediate_key(self, crate::platform::focus::VK_RIGHT, "caret");
         }
         Task::none()
     }
@@ -1098,8 +1176,13 @@ impl App {
 
     /// Fire the buffered paste shortly after a universal commit, once focus
     /// has settled on the dismissed overlay. No-ops via the handler when
-    /// nothing was buffered (field flows never buffer).
+    /// nothing was buffered (field flows never buffer). Immediate input skips
+    /// this entirely: every key already reached the game, so an auto-paste
+    /// would duplicate the text (the OK copy stays as a manual fallback).
     fn schedule_universal_paste(&self) -> Task<Message> {
+        if universal_immediate_input() {
+            return Task::none();
+        }
         Task::perform(super::delay(std::time::Duration::from_millis(150)), |_| {
             Message::UniversalPaste
         })

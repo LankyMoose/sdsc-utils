@@ -197,11 +197,13 @@ dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
   commit dismisses the session (never loops back to the chooser); pre-commit
   Circle steps back to the chooser on field flows, dismisses on direct presets.
   Overlay cards are compact and centered (Home-like) with method icons.
-- Home Apps exposes universal Keyboard/Dictation tiles with a clipboard
-  session: committed text is buffered, the pre-shell app (captured when Home
-  opened over it, usually a game) is restored to the foreground, and the text
-  is auto-pasted via Ctrl+V. If the restore fails the clipboard still carries
-  the text for a manual paste. No OS key injection beyond the paste chord.
+- Home Apps exposes universal Keyboard/Dictation tiles with an immediate
+  session: each key is sent to the pre-shell app (captured when Home opened
+  over it, usually a game) as a real keystroke, so text lands like a
+  physical keyboard. The commit copy stays as a manual-paste fallback; there
+  is no auto-paste (it would duplicate). Quiet/automated runs keep the
+  legacy buffered + auto-paste path and never inject. No OS key injection
+  beyond keystrokes and the legacy paste chord.
 - Dictation installs from its own Home tile app menu (Triangle → Install /
   Cancel / Uninstall / Update / Info), not from Home Settings: one Install
   action runs two steps (engine runtime, then speech model) with step-labeled
@@ -219,13 +221,20 @@ dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
   on the action keys — no footer hint row, no superscript digits. The
   overlay caret inserts/deletes at position (L1/R1 move it). Universal
   sessions label the confirm key **OK**
-  (copy + close + auto-paste with a restorable clipboard fallback); field
-  sessions keep **Enter**. OK is the only universal commit path:
-  Circle returns to Home and drops the draft, Esc/PS/physical keys dismiss
-  and drop it (dictation cancel discards only the unconfirmed candidate,
-  as in field flows). PS on a bare desktop parks the session instead of
-  closing it; the next PS resumes it verbatim with topmost re-asserted
-  (`data_input.suspend/resume`).
+  (copy + close with a restorable clipboard fallback); field
+  sessions keep **Enter**. Immediate input is the universal default: every
+  key is also sent to the pre-shell game as a real keystroke (`SendInput`
+  Unicode/VK — the first key restores the game to the foreground, later
+  keys find it already there), so the game receives text like a physical
+  keyboard. OK/Enter submits (sends Return) and closes; Circle/PS/Esc close
+  leaving already-typed text in place (nothing is buffered to drop). The
+  full draft is still copied on commit as a manual-paste fallback, but no
+  auto-paste is scheduled — it would duplicate the text already typed.
+  Quiet/automated runs keep the legacy buffer + copy + auto-paste path and
+  never inject OS input (so headless QA keeps proving the buffer/trace
+  contract); non-Windows builds do the same. PS on a bare desktop parks the
+  session instead of closing it; the next PS resumes it verbatim with
+  topmost re-asserted (`data_input.suspend/resume`).
   A background page losing focus closes field
   sessions only — universal sessions survive (`page_blur` guard).
 - DLC transfer plumbing (throttled download, SHA-256 verify, zip/tar.bz2

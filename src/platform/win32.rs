@@ -38,6 +38,15 @@ pub const SWP_SHOWWINDOW: u32 = 0x0040;
 pub const VK_MENU: u8 = 0x12;
 pub const VK_CONTROL: u8 = 0x11;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
+/// `SendInput` keyboard type.
+pub const INPUT_KEYBOARD: u32 = 1;
+/// `KEYBDINPUT` flag: `w_scan` is a UTF-16 code unit, not a scancode.
+pub const KEYEVENTF_UNICODE: u32 = 0x0004;
+pub const KEYEVENTF_SCANCODE: u32 = 0x0008;
+pub const VK_BACK: u8 = 0x08;
+pub const VK_RETURN: u8 = 0x0D;
+pub const VK_LEFT: u8 = 0x25;
+pub const VK_RIGHT: u8 = 0x27;
 /// Disable DWM open/close/minimize transitions for a window.
 pub const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
 pub const SWP_FRAMECHANGED: u32 = 0x0020;
@@ -90,6 +99,103 @@ pub struct Message {
     pub l_param: isize,
     pub time: u32,
     pub pt: Point,
+}
+
+/// `KEYBDINPUT` for [`SendInput`]: a virtual-key or UTF-16 code-unit press.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct KeybdInput {
+    pub w_vk: u16,
+    pub w_scan: u16,
+    pub dw_flags: u32,
+    pub time: u32,
+    pub dw_extra_info: usize,
+}
+
+/// `INPUT` union for [`SendInput`]. The pad rounds the union to the 32-byte
+/// Win32 size so multi-entry strides (and `cbSize`) are exact on 64-bit.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub union SendInputUnion {
+    pub ki: KeybdInput,
+    pub _pad: [u64; 4],
+}
+
+/// `INPUT` for [`SendInput`]: 40 bytes on 64-bit (type + align + 32 union).
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct SendInputEntry {
+    pub type_: u32,
+    pub _align: u32,
+    pub u: SendInputUnion,
+}
+
+impl SendInputEntry {
+    /// Down/up pair emitting one UTF-16 code unit as a Unicode keystroke.
+    /// Union construction is a plain write (`ki` is the only member ever
+    /// read back, by Win32 itself), so no `unsafe` is needed here.
+    pub fn unicode_pair(unit: u16) -> [Self; 2] {
+        [
+            Self {
+                type_: INPUT_KEYBOARD,
+                _align: 0,
+                u: SendInputUnion {
+                    ki: KeybdInput {
+                        w_vk: 0,
+                        w_scan: unit,
+                        dw_flags: KEYEVENTF_UNICODE,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            },
+            Self {
+                type_: INPUT_KEYBOARD,
+                _align: 0,
+                u: SendInputUnion {
+                    ki: KeybdInput {
+                        w_vk: 0,
+                        w_scan: unit,
+                        dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            },
+        ]
+    }
+
+    /// Down/up pair for a virtual key (Backspace/Enter/arrows).
+    pub fn vk_pair(vk: u8) -> [Self; 2] {
+        [
+            Self {
+                type_: INPUT_KEYBOARD,
+                _align: 0,
+                u: SendInputUnion {
+                    ki: KeybdInput {
+                        w_vk: vk as u16,
+                        w_scan: 0,
+                        dw_flags: 0,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            },
+            Self {
+                type_: INPUT_KEYBOARD,
+                _align: 0,
+                u: SendInputUnion {
+                    ki: KeybdInput {
+                        w_vk: vk as u16,
+                        w_scan: 0,
+                        dw_flags: KEYEVENTF_KEYUP,
+                        time: 0,
+                        dw_extra_info: 0,
+                    },
+                },
+            },
+        ]
+    }
 }
 
 /// Posts `WM_QUIT` to the hotkey worker when the awaiting future is dropped.
@@ -207,6 +313,7 @@ unsafe extern "system" {
         flags: u32,
     ) -> i32;
     pub fn RedrawWindow(hwnd: isize, rect: *const Rect, region: isize, flags: u32) -> i32;
+    pub fn SendInput(c_inputs: u32, p_inputs: *mut SendInputEntry, cb_size: i32) -> u32;
     pub fn EnumDisplayMonitors(
         hdc: isize,
         clip: *const Rect,
@@ -471,6 +578,16 @@ mod relocate_tests {
             r(1920, 0, 2200, 500),
             &monitors
         ));
+    }
+
+    /// `SendInput` validates `cbSize` against the real `INPUT` layout, so a
+    /// wrong struct size silently injects nothing. Pin the 64-bit layout
+    /// (`KEYBDINPUT` is 24 with alignment padding; `INPUT` is 40).
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn send_input_entry_matches_win32_input_layout() {
+        assert_eq!(std::mem::size_of::<KeybdInput>(), 24);
+        assert_eq!(std::mem::size_of::<SendInputEntry>(), 40);
     }
 }
 

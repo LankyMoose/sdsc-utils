@@ -1117,10 +1117,15 @@ impl App {
                 // dismisses to the desktop and the topmost overlay floats
                 // above whatever (usually a game) holds focus. The committed
                 // draft is buffered, focus is restored, and the text pastes.
+                // In-shell spike: keep the shared shell + backdrop up across
+                // the Home->input swap instead of hiding to the desktop.
                 crate::controller::hid::diag::diag_info("ui-diag: home launch Keyboard");
                 self.apply_action_outcome(ActionOutcome::Accepted {
                     cue: NavCue::Action,
                 });
+                if crate::app::data_input::universal_in_shell_enabled() {
+                    self.shell_opening = true;
+                }
                 Task::batch([
                     self.close_home(),
                     self.request_data_input(
@@ -1147,6 +1152,9 @@ impl App {
                 self.apply_action_outcome(ActionOutcome::Accepted {
                     cue: NavCue::Action,
                 });
+                if crate::app::data_input::universal_in_shell_enabled() {
+                    self.shell_opening = true;
+                }
                 Task::batch([
                     self.close_home(),
                     self.request_data_input(

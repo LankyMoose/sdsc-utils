@@ -68,7 +68,10 @@ two-window protocol.
   `data_input.suspend/resume`, `data_input.universal.copy/paste` keep
   their names and meanings so `logs.py`, `qa_universal_osk.py`, and
   `qa_speech_activate.py` keep working (update only what the window change
-  forces: `osk.screenshot` capture target, offscreen geometry).
+  forces: `osk.screenshot` capture target, offscreen geometry). Immediate
+  input adds `data_input.universal.send` (per-key, additive) and skips the
+  auto-paste leg (keys already landed); quiet runs keep the full legacy
+  `copy → close → paste` chain.
 - No new iced subscriptions; the pull-model surface keeps owning redraw.
 
 ## Non-goals (this work order)
@@ -76,8 +79,11 @@ two-window protocol.
 - Field sessions (browser page/URL, launcher manual-add) stay on the
   overlay HWND until universal proves the pattern. Two window paths
   temporarily coexist; do not regress field flows.
-- Changing universal commit semantics (OK commits; Circle/PS/Esc dismiss;
-  dictation cancel discards) or the 12-column grid.
+- ~~Changing universal commit semantics~~ — superseded 2026-12-10 by user
+  decision: immediate input is now the universal default (each key sends a
+  real keystroke; OK submits + closes; Circle/PS/Esc leave typed text;
+  copy stays as a manual fallback, auto-paste is skipped). Quiet runs keep
+  the legacy buffer + auto-paste path. The 12-column grid is unchanged.
 - A new consent gate, new DLC work, or STT backend changes.
 
 ## Current baseline (code)
@@ -185,6 +191,21 @@ two-window protocol.
    open: manual game pass (real cover path, fallback suppression, paste into a
    game, exclusive-fullscreen best-effort), Circle-to-Home headless leg, and the
    exit-fade vs snap-hide decision.
+   **Backdrop fix (2026-12-10):** the Home->OSK swap keeps the window visible
+   with `shell_opening` armed, so `close_home` raises instead of exiting and
+   `switch_shell_mode` re-claims Full from Full — no dip. The earlier
+   snap-hide experiment is reverted; pre-shell capture is gated on
+   `shell_hidden` so the swap never stores the shell as the game.
+   **Immediate input (2026-12-10, user decision, now the default):**
+   universal sessions send every key via `SendInput` (Unicode text, VK for
+   Backspace/Enter/arrows) after restoring the pre-shell game to the
+   foreground — real keyboard emulation, no buffering. OK/Enter submits
+   (sends Return) + closes; Circle/PS/Esc leave typed text; caret keys move
+   the game's caret too; dictation commits type as well. The commit copy
+   stays as a manual fallback but auto-paste is skipped (it would
+   duplicate). Quiet/automated runs and non-Windows keep the legacy buffer
+   path and never inject (headless QA unchanged). Needs a real-game manual
+   pass: focus restore per key, keys landing in chat, no fallback steal.
 2. **Backdrop + dismiss:** scrim stays up for universal; backdrop click ==
    PS dismiss; Circle/PS/Home flows unchanged in meaning.
 3. **Session wiring:** preset opens render in-shell; `suspended` shrinks
