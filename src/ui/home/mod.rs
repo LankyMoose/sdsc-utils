@@ -2908,6 +2908,18 @@ fn dictation_step_status(
     ("Not installed".to_string(), dimc)
 }
 
+/// Tile-level dim: Launcher follows its toggle; Browser and Dictation dim
+/// while their DLC is not installed (same uninstalled treatment for both);
+/// Keyboard is always available.
+fn tile_dimmed(state: &State, tile: HomeTile) -> bool {
+    match tile {
+        HomeTile::Launcher => !state.launcher_enabled,
+        HomeTile::Browser => !state.engine_ready,
+        HomeTile::Keyboard => false,
+        HomeTile::Dictation => !state.speech_ready(),
+    }
+}
+
 fn tile_button<'a>(
     state: &State,
     tile: HomeTile,
@@ -2917,11 +2929,7 @@ fn tile_button<'a>(
 ) -> Element<'a, HomeMessage> {
     let selected = state.focus == HomeFocus::Apps && state.selected() == index;
     let interactive = state.tile_enabled(tile);
-    let dim = match tile {
-        HomeTile::Launcher => !state.launcher_enabled,
-        HomeTile::Browser => !state.engine_ready,
-        HomeTile::Keyboard | HomeTile::Dictation => false,
-    };
+    let dim = tile_dimmed(state, tile);
     let (icon, title) = tile_copy(tile);
     let ink = if dim { theme::DIM } else { theme::INK };
     let title_font = if selected {
@@ -2951,6 +2959,21 @@ fn tile_button<'a>(
     } else if matches!(tile, HomeTile::Dictation) && state.speech_installing.is_some() {
         speech_progress_tile_body(state, icon, title, width, 22.0, TILE_TITLE, selected, fade)
     } else if matches!(tile, HomeTile::Browser) && !state.engine_ready {
+        stack![
+            normal,
+            container(faded_svg(
+                svg_icon::DOWNLOAD_SVG,
+                14.0,
+                theme::WARNING,
+                fade,
+            ))
+            .width(Fill)
+            .height(Fill)
+            .align_x(Alignment::End)
+            .align_y(Alignment::Start),
+        ]
+        .into()
+    } else if matches!(tile, HomeTile::Dictation) && !state.speech_ready() {
         stack![
             normal,
             container(faded_svg(
@@ -3547,6 +3570,28 @@ mod tests {
         assert!(state.tile_enabled(HomeTile::Browser));
         assert!(state.tile_enabled(HomeTile::Keyboard));
         assert!(state.tile_enabled(HomeTile::Dictation));
+    }
+
+    #[test]
+    fn uninstalled_tiles_dim_like_browser() {
+        // Browser and Dictation share the uninstalled treatment: dimmed tile
+        // + download badge + Install-first menu. Keyboard is always live.
+        let mut state = State {
+            engine_ready: false,
+            ..State::default()
+        };
+        assert!(tile_dimmed(&state, HomeTile::Browser));
+        assert!(tile_dimmed(&state, HomeTile::Dictation));
+        assert!(!tile_dimmed(&state, HomeTile::Keyboard));
+        state.engine_ready = true;
+        state.speech_runtime_ready = true;
+        state.speech_model_ready = true;
+        assert!(!tile_dimmed(&state, HomeTile::Browser));
+        assert!(!tile_dimmed(&state, HomeTile::Dictation));
+        assert!(!tile_dimmed(&state, HomeTile::Keyboard));
+        // Half-installed speech still reads as uninstalled.
+        state.speech_model_ready = false;
+        assert!(tile_dimmed(&state, HomeTile::Dictation));
     }
 
     #[test]

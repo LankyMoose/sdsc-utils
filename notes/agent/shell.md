@@ -56,7 +56,10 @@ Browser, not an overlay on top of them.
 - The card is compact and icon-first: branding header, Launcher/Browser/
   Keyboard/Dictation tiles, and action hints. The controllers live in the right-hand dock. The Browser
   tile stays visible; a missing engine shows an inline Install state, and
-  Triangle opens its actions/Info popup.
+  Triangle opens its actions/Info popup. The Dictation tile mirrors the
+  Browser tile exactly when its DLC is missing: dimmed tile + download
+  badge, `Install` first in its menu, `Not installed` status (`tile_dimmed`
+  covers both; Keyboard is the only always-live tile).
 - Home opens on PS, on auto-open, from Circle out of Launcher, or from Circle in
   the Browser tabs view.
 - Home is raised above Settings/popup while visible. The shared shell itself is
