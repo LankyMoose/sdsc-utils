@@ -148,10 +148,10 @@ impl App {
         } else {
             self.begin_shell_backdrop_exit(now);
         }
-        let close_osk = self.close_osk("browser_close");
+        let close_data_input = self.close_data_input("browser_close");
         let Some(id) = self.shell_window else {
             self.browser_shell_anim = None;
-            return close_osk;
+            return close_data_input;
         };
         let reduced =
             crate::ui::motion::reduced_motion_effective(self.session.prefs.reduced_motion);
@@ -160,7 +160,7 @@ impl App {
             .map(|anim| anim.frame(now, reduced))
             .unwrap_or_else(crate::ui::home::ShellFrame::full);
         self.browser_shell_anim = Some(crate::ui::home::ShellAnim::exit(now, from));
-        close_osk.chain(crate::ui::layout::invalidate_window(id))
+        close_data_input.chain(crate::ui::layout::invalidate_window(id))
     }
 
     /// Second Browser close phase: the card finished fading. Switch to the

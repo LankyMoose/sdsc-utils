@@ -30,8 +30,11 @@ path = "src/bin/gen_msix_logos.rs"
 # Single executable with CEF OSR in-process. `--no-default-features` is the
 # UI-only iteration build (Browser tile shows the engine install state); it
 # never falls back to a reader/text page.
-default = ["cef-engine"]
+default = ["cef-engine", "speech"]
 cef-engine = ["dep:cef", "dep:adblock", "dep:psl"]
+# Speech dictation STT backend (sherpa). `--no-default-features` drops it
+# alongside CEF; the Dictation tile then reports the build has no support.
+speech = []
 # QA builds may point the release-check and engine DLC at a local mock feed.
 # Never enabled in normal release/Store builds.
 qa-feed = []
@@ -54,8 +57,10 @@ windows = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_Threading",

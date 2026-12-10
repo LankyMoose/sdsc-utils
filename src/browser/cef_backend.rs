@@ -2563,7 +2563,7 @@ impl Worker {
                 self.active_tab.store(tab.0, Ordering::Release);
                 // A newly foregrounded tab must publish its focus state even
                 // when the last snapshot while it was background already
-                // matches: the UI closed any auto-OSK on the switch.
+                // matches: the UI closed any auto data input on the switch.
                 if let Some(entry) = self.tab(tab) {
                     *entry
                         .ctx

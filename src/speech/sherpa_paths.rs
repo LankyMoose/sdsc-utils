@@ -123,7 +123,7 @@ pub fn resolve_runtime_dir() -> Result<PathBuf, String> {
     {
         return Ok(dir);
     }
-    Err("Speech runtime is not installed. Install the speech engine in Settings.".to_string())
+    Err("Speech runtime is not installed. Install it from the Dictation tile on Home.".to_string())
 }
 
 pub fn resolve_model_files() -> Result<SherpaModelFiles, String> {
@@ -143,7 +143,7 @@ pub fn resolve_model_files() -> Result<SherpaModelFiles, String> {
     {
         return Ok(files);
     }
-    Err("Speech model is not installed. Install a speech model in Settings.".to_string())
+    Err("Speech model is not installed. Install it from the Dictation tile on Home.".to_string())
 }
 
 /// Installed runtime version (versioned directory name), if any.

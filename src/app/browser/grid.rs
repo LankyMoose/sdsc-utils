@@ -53,8 +53,8 @@ impl App {
             self.browser.panel.page_mouse_active,
             snap.attached,
         ));
-        let close_osk = if self.osk.state.open {
-            self.close_osk("tabs")
+        let close_data_input = if self.data_input.state.open {
+            self.close_data_input("tabs")
         } else {
             Task::none()
         };
@@ -96,7 +96,7 @@ impl App {
             .field("tabs", tabs_count)
             .field("reduced_motion", true)
             .emit();
-            return close_osk
+            return close_data_input
                 .chain(self.invalidate_browser_window())
                 .chain(self.pending_grid_scroll_later())
                 .chain(self.apply_pending_grid_scroll());
@@ -129,7 +129,7 @@ impl App {
             )),
             move |_| Message::Browser(crate::ui::browser::BrowserMessage::GridAnimDone(generation)),
         );
-        close_osk
+        close_data_input
             .chain(self.invalidate_browser_window())
             .chain(self.pending_grid_scroll_later())
             .chain(done)

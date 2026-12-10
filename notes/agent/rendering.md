@@ -1,6 +1,6 @@
 # Rendering and visual motion — current contract
 
-**Status:** current · **Last verified:** 2026-12-03 (`888f226`)
+**Status:** current · **Last verified:** 2026-12-09 (DataInput pull-model rename)
 **When to read:** adding a per-window clock, animated widget, cursor/scroll
 consumer, shader, theme token, transition, or transparency/backend behavior.
 **Owns:** `src/ui/pull.rs`, `src/ui/motion.rs`, `src/ui/theme.rs`,
@@ -53,11 +53,11 @@ Frame clocks:
 - Gate a hold/cursor clock on the model's own activity (`needs_frames`,
   `hold_animating`), not on raw pad edges.
 - Warm hidden windows still get `view` builds. Return cheap empty content when
-  the surface is closed (OSK) instead of rebuilding its full layout.
+  the surface is closed (data input) instead of rebuilding its full layout.
 - Overlays shown with raw `ShowWindow(SW_SHOWNOACTIVATE)` must hide with raw
   `host::hide` (`hide_overlay_without_activate`); `set_mode(Hidden)` no-ops
   because winit still thinks the window is hidden. Event-driven close helpers
-  must **return** the hide `Task`; never `let _ = close_osk(...)`.
+  must **return** the hide `Task`; never `let _ = close_data_input(...)`.
 
 ## Cursor integration
 
@@ -68,7 +68,7 @@ Frame clocks:
   direction lands each hop instead of retargeting mid-flight.
 - Continuous cursor/scroll state comes from the latest HID snapshot, never from
   reconstructed `PadInput` edges.
-- The pull-model OSK and Browser cursor must keep `msg.pad_input` /
+- The pull-model data input and Browser cursor must keep `msg.pad_input` /
   `msg.browser_frame` at 0 while input is merely held.
 
 ## Shader and layer rules

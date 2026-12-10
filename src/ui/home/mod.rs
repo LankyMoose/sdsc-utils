@@ -258,10 +258,17 @@ fn gate_movement(panel: PanelVisual, reduced: bool) -> PanelVisual {
 pub enum HomeTile {
     Launcher,
     Browser,
+    Keyboard,
+    Dictation,
 }
 
 /// Visible tiles, left to right.
-pub const TILES: [HomeTile; 2] = [HomeTile::Launcher, HomeTile::Browser];
+pub const TILES: [HomeTile; 4] = [
+    HomeTile::Launcher,
+    HomeTile::Browser,
+    HomeTile::Keyboard,
+    HomeTile::Dictation,
+];
 
 /// Which row owns the pad highlight on the main Home.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -323,20 +330,23 @@ impl HomeMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagedApp {
     Browser,
+    Dictation,
 }
 
-pub const APPS: [ManagedApp; 1] = [ManagedApp::Browser];
+pub const APPS: [ManagedApp; 2] = [ManagedApp::Browser, ManagedApp::Dictation];
 
 impl ManagedApp {
     pub fn title(self) -> &'static str {
         match self {
             Self::Browser => "Browser",
+            Self::Dictation => "Dictation",
         }
     }
 
     pub fn icon(self) -> &'static str {
         match self {
             Self::Browser => svg_icon::GLOBE_SVG,
+            Self::Dictation => svg_icon::MIC_SVG,
         }
     }
 }
@@ -450,16 +460,15 @@ impl AppAction {
 
 /// Rows in Home shell settings screen. The download cap is Home policy for
 /// every standalone install, not a Browser-specific option. Auto open is Home
-/// policy too, so it lives here rather than in the Launcher drawer.
-pub const SETTINGS_ROWS: [&str; 8] = [
+/// policy too, so it lives here rather than in the Launcher drawer. Speech
+/// dictation installs from the Dictation tile's app menu, not from settings.
+pub const SETTINGS_ROWS: [&str; 6] = [
     "Auto open",
     "UI sounds",
     "Volume",
     "Controller haptics",
     "Strength",
     "Download speed",
-    "Speech engine",
-    "Speech model",
 ];
 
 /// Settings row indices used by the view and the App's apply path.
@@ -469,8 +478,6 @@ pub const SETTINGS_VOLUME: usize = 2;
 pub const SETTINGS_HAPTICS: usize = 3;
 pub const SETTINGS_STRENGTH: usize = 4;
 pub const SETTINGS_DOWNLOAD: usize = 5;
-pub const SETTINGS_SPEECH_ENGINE: usize = 6;
-pub const SETTINGS_SPEECH_MODEL: usize = 7;
 
 /// A committed dropdown choice. Kept pure so the App owns applying prefs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -573,6 +580,22 @@ pub struct State {
     pub speech_install_progress: EngineProgress,
     pub speech_install_error: Option<String>,
     pub speech_model_consent_armed: bool,
+    /// A two-step (runtime, then model) install is running as one action.
+    pub speech_full_install: bool,
+    /// The running two-step flow is an update (both steps reinstall even
+    /// though the stack reads ready).
+    pub speech_update_install: bool,
+    /// A fetched manifest is newer than the installed stack: the Dictation
+    /// tile offers Update. Per-step flags drive the Info step rows.
+    pub speech_update_ready: bool,
+    pub speech_runtime_stale: bool,
+    pub speech_model_stale: bool,
+    /// Display metadata for the Info popup (best-effort; empty when the
+    /// manifests do not resolve).
+    pub speech_runtime_version: Option<String>,
+    pub speech_runtime_size: u64,
+    pub speech_model_label: Option<String>,
+    pub speech_model_size: u64,
     /// Home shell settings screen.
     pub settings_open: bool,
     pub settings_focus: usize,
@@ -642,6 +665,15 @@ impl Default for State {
             speech_install_progress: EngineProgress::default(),
             speech_install_error: None,
             speech_model_consent_armed: false,
+            speech_full_install: false,
+            speech_update_install: false,
+            speech_update_ready: false,
+            speech_runtime_stale: false,
+            speech_model_stale: false,
+            speech_runtime_version: None,
+            speech_runtime_size: 0,
+            speech_model_label: None,
+            speech_model_size: 0,
             settings_open: false,
             settings_focus: 0,
             settings_menu: None,
@@ -1005,6 +1037,7 @@ impl State {
         match tile {
             HomeTile::Launcher => self.launcher_enabled,
             HomeTile::Browser => true,
+            HomeTile::Keyboard | HomeTile::Dictation => true,
         }
     }
 
@@ -1089,11 +1122,7 @@ impl State {
             SETTINGS_VOLUME => self.sound_enabled,
             SETTINGS_STRENGTH => self.haptics_enabled,
             SETTINGS_DOWNLOAD => self.download_cap_available,
-            SETTINGS_AUTO_OPEN
-            | SETTINGS_SOUNDS
-            | SETTINGS_HAPTICS
-            | SETTINGS_SPEECH_ENGINE
-            | SETTINGS_SPEECH_MODEL => true,
+            SETTINGS_AUTO_OPEN | SETTINGS_SOUNDS | SETTINGS_HAPTICS => true,
             _ => false,
         }
     }
@@ -1154,48 +1183,14 @@ impl State {
             SETTINGS_HAPTICS => (if self.haptics_enabled { "On" } else { "Off" }).to_string(),
             SETTINGS_STRENGTH => format!("{}%", self.haptics_strength),
             SETTINGS_DOWNLOAD => download_limit_label(self.download_limit_kbps),
-            SETTINGS_SPEECH_ENGINE => self.speech_engine_status(),
-            SETTINGS_SPEECH_MODEL => self.speech_model_status(),
             _ => String::new(),
         }
     }
 
-    pub fn speech_engine_status(&self) -> String {
-        if self.speech_installing == Some(SpeechInstallKind::Runtime) {
-            return self.speech_install_progress.label().to_string();
-        }
-        if self.speech_runtime_ready {
-            "Installed".to_string()
-        } else if let Some(err) = &self.speech_install_error {
-            if self.speech_installing.is_none() {
-                format!("Error: {err}")
-            } else {
-                "Not installed".to_string()
-            }
-        } else {
-            "Not installed".to_string()
-        }
-    }
-
-    pub fn speech_model_status(&self) -> String {
-        if self.speech_installing == Some(SpeechInstallKind::Model) {
-            return self.speech_install_progress.label().to_string();
-        }
-        if self.speech_model_ready {
-            "Installed".to_string()
-        } else if let Some(err) = &self.speech_install_error {
-            if self.speech_installing.is_none() {
-                if self.speech_model_consent_armed {
-                    "Confirm download".to_string()
-                } else {
-                    format!("Error: {err}")
-                }
-            } else {
-                "Not installed".to_string()
-            }
-        } else {
-            "Not installed".to_string()
-        }
+    /// Dictation readiness: both install steps (engine runtime + speech
+    /// model) are on disk.
+    pub fn speech_ready(&self) -> bool {
+        self.speech_runtime_ready && self.speech_model_ready
     }
 
     pub fn sync_speech_status(&mut self) {
@@ -1370,6 +1365,26 @@ impl State {
                     vec![AppAction::Install, AppAction::Info]
                 }
             }
+            Some(ManagedApp::Dictation) => {
+                // Two install steps (engine runtime, then speech model) run
+                // as one Install action. A fetched manifest newer than the
+                // installed stack offers Update, mirroring the engine feed.
+                if self.speech_installing.is_some() {
+                    if self.speech_install_progress.phase == EnginePhase::Cancelling {
+                        vec![AppAction::Info]
+                    } else {
+                        vec![AppAction::Cancel, AppAction::Info]
+                    }
+                } else if self.speech_ready() {
+                    if self.speech_update_ready {
+                        vec![AppAction::Update, AppAction::Uninstall, AppAction::Info]
+                    } else {
+                        vec![AppAction::Uninstall, AppAction::Info]
+                    }
+                } else {
+                    vec![AppAction::Install, AppAction::Info]
+                }
+            }
             None => Vec::new(),
         }
     }
@@ -1447,6 +1462,7 @@ impl State {
     pub fn app_dimmed(&self, app: ManagedApp) -> bool {
         match app {
             ManagedApp::Browser => !self.engine_ready,
+            ManagedApp::Dictation => !self.speech_ready(),
         }
     }
 
@@ -1460,6 +1476,12 @@ impl State {
             ManagedApp::Browser if self.engine_update_ready => "Update ready".to_string(),
             ManagedApp::Browser if self.engine_ready => "Installed".to_string(),
             ManagedApp::Browser => "Not installed".to_string(),
+            ManagedApp::Dictation if self.speech_installing.is_some() => {
+                self.speech_install_progress.label().to_string()
+            }
+            ManagedApp::Dictation if self.speech_update_ready => "Update ready".to_string(),
+            ManagedApp::Dictation if self.speech_ready() => "Installed".to_string(),
+            ManagedApp::Dictation => "Not installed".to_string(),
         }
     }
 
@@ -2275,10 +2297,6 @@ fn settings_layout(state: &State) -> Vec<SettingsLayoutItem> {
                 items.push(SettingsLayoutItem::Gap);
                 items.push(SettingsLayoutItem::Section("App installs"));
             }
-            SETTINGS_SPEECH_ENGINE => {
-                items.push(SettingsLayoutItem::Gap);
-                items.push(SettingsLayoutItem::Section("Speech dictation"));
-            }
             _ => {}
         }
         items.push(SettingsLayoutItem::Row(i));
@@ -2356,26 +2374,6 @@ fn settings_menu_overlay_y(state: &State, row: usize, card_h: f32) -> f32 {
     )
 }
 
-/// Subtitle for a speech row: live install progress, else the stored
-/// error/consent message, else the default text.
-fn speech_row_subtitle(default: &str, state: &State) -> String {
-    if state.speech_installing.is_some() {
-        let p = &state.speech_install_progress;
-        if let Some(total) = p.bytes_total.filter(|total| *total > 0) {
-            let pct = (p.bytes_done as f64 / total as f64 * 100.0).round() as u32;
-            return format!("{} {pct}%", p.label());
-        }
-        return p.label().to_string();
-    }
-    if let Some(err) = &state.speech_install_error {
-        let err = err.trim();
-        if !err.is_empty() {
-            return err.to_string();
-        }
-    }
-    default.to_string()
-}
-
 fn settings_view<'a>(state: &'a State, stage_w: f32, fade: f32) -> Element<'a, HomeMessage> {
     let card_w = (stage_w - 32.0).clamp(340.0, HOME_WIDTH);
     let mut rows = column![].spacing(SETTINGS_ITEM_GAP).width(Fill);
@@ -2420,23 +2418,6 @@ fn settings_view<'a>(state: &'a State, stage_w: f32, fade: f32) -> Element<'a, H
                     SETTINGS_DOWNLOAD => settings_selector_row(
                         SETTINGS_ROWS[i],
                         Some("Applies to apps installed outside the Store".to_string()),
-                        &state.settings_value(i),
-                        focused,
-                        fade,
-                    ),
-                    SETTINGS_SPEECH_ENGINE => settings_selector_row(
-                        SETTINGS_ROWS[i],
-                        Some(speech_row_subtitle(
-                            "Local sherpa runtime (no cloud)",
-                            state,
-                        )),
-                        &state.settings_value(i),
-                        focused,
-                        fade,
-                    ),
-                    SETTINGS_SPEECH_MODEL => settings_selector_row(
-                        SETTINGS_ROWS[i],
-                        Some(speech_row_subtitle("Speech model (~73 MB download)", state)),
                         &state.settings_value(i),
                         focused,
                         fade,
@@ -2810,6 +2791,123 @@ fn progress_tile_body<'a>(
     .into()
 }
 
+/// In-tile progress for the two-step Dictation install. Mirrors
+/// `progress_tile_body` against the speech progress feed, including which
+/// step is running.
+#[allow(clippy::too_many_arguments)]
+fn speech_progress_tile_body<'a>(
+    state: &State,
+    icon: &'static str,
+    title: &'static str,
+    width: f32,
+    icon_size: f32,
+    title_size: f32,
+    focused: bool,
+    fade: f32,
+) -> Element<'a, HomeMessage> {
+    let ink = if state.speech_ready() {
+        theme::INK
+    } else {
+        theme::DIM
+    };
+    let font = if focused {
+        iced::Font {
+            weight: iced::font::Weight::Semibold,
+            ..iced::Font::default()
+        }
+    } else {
+        iced::Font::default()
+    };
+    let progress = &state.speech_install_progress;
+    let mut phase = row![
+        text(format!(
+            "{} · {}",
+            speech_step_label(state.speech_installing),
+            progress.label()
+        ))
+        .size(theme::type_scale::CAPTION)
+        .color(theme::scale_alpha(theme::MUTED, fade)),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    if let Some(rate) = progress.rate_label() {
+        phase = phase.push(
+            text(rate)
+                .size(theme::type_scale::CAPTION)
+                .color(theme::scale_alpha(theme::DIM, fade)),
+        );
+    }
+    let mut body = column![
+        faded_svg(icon, icon_size, ink, fade),
+        text(text_fit::ellipsize_to_width(
+            title,
+            title_size,
+            width - 12.0
+        ))
+        .size(title_size)
+        .font(font)
+        .color(theme::scale_alpha(ink, fade)),
+        phase,
+    ];
+    if let Some(size) = progress.size_label() {
+        body = body.push(
+            text(size)
+                .size(theme::type_scale::CAPTION)
+                .color(theme::scale_alpha(theme::MUTED, fade)),
+        );
+    }
+    body.push(
+        progress_bar(0.0..=1.0, progress.bar_value())
+            .length(Length::Fixed((width - 40.0).max(80.0)))
+            .girth(3.0)
+            .style(move |theme| progress_style(fade, theme)),
+    )
+    .spacing(2)
+    .align_x(Alignment::Center)
+    .into()
+}
+
+/// Short step label for the live Dictation install ("Step 1/2 · runtime").
+fn speech_step_label(installing: Option<SpeechInstallKind>) -> &'static str {
+    match installing {
+        Some(SpeechInstallKind::Runtime) => "Step 1/2 runtime",
+        Some(SpeechInstallKind::Model) => "Step 2/2 model",
+        None => "Dictation",
+    }
+}
+
+/// Status line for one Dictation install step: live phase while it runs,
+/// Installed when ready, consent/error text when the last attempt needs
+/// attention, else Not installed.
+fn dictation_step_status(
+    state: &State,
+    kind: SpeechInstallKind,
+    ready: bool,
+    muted: Color,
+    warning: Color,
+    dimc: Color,
+) -> (String, Color) {
+    if state.speech_installing == Some(kind) {
+        return (state.speech_install_progress.label().to_string(), warning);
+    }
+    if ready {
+        return ("Installed".to_string(), muted);
+    }
+    if state.speech_installing.is_none()
+        && let Some(err) = state
+            .speech_install_error
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    {
+        if state.speech_model_consent_armed {
+            return ("Confirm download to install".to_string(), warning);
+        }
+        return (err.to_string(), warning);
+    }
+    ("Not installed".to_string(), dimc)
+}
+
 fn tile_button<'a>(
     state: &State,
     tile: HomeTile,
@@ -2822,6 +2920,7 @@ fn tile_button<'a>(
     let dim = match tile {
         HomeTile::Launcher => !state.launcher_enabled,
         HomeTile::Browser => !state.engine_ready,
+        HomeTile::Keyboard | HomeTile::Dictation => false,
     };
     let (icon, title) = tile_copy(tile);
     let ink = if dim { theme::DIM } else { theme::INK };
@@ -2849,6 +2948,8 @@ fn tile_button<'a>(
     .into();
     let content = if matches!(tile, HomeTile::Browser) && state.busy() {
         progress_tile_body(state, icon, title, width, 22.0, TILE_TITLE, selected, fade)
+    } else if matches!(tile, HomeTile::Dictation) && state.speech_installing.is_some() {
+        speech_progress_tile_body(state, icon, title, width, 22.0, TILE_TITLE, selected, fade)
     } else if matches!(tile, HomeTile::Browser) && !state.engine_ready {
         stack![
             normal,
@@ -2949,14 +3050,16 @@ fn app_info<'a>(state: &'a State, index: usize, fade: f32) -> Element<'a, HomeMe
     let warning = theme::scale_alpha(theme::WARNING, fade);
     let mut details = column![].spacing(6);
 
-    if let Some(version) = &state.engine_version {
+    if app == ManagedApp::Browser
+        && let Some(version) = &state.engine_version
+    {
         details = details.push(
             text(format!("Browser engine {version}"))
                 .size(theme::type_scale::CAPTION)
                 .color(muted),
         );
     }
-    if state.installing {
+    if app == ManagedApp::Browser && state.installing {
         let mut live = state.progress.label().to_string();
         if let Some(size) = state.progress.size_label() {
             live.push_str(" · ");
@@ -2968,7 +3071,24 @@ fn app_info<'a>(state: &'a State, index: usize, fade: f32) -> Element<'a, HomeMe
         }
         details = details.push(text(live).size(theme::type_scale::CAPTION).color(warning));
     }
-    if state.engine_managed {
+    if app == ManagedApp::Dictation && state.speech_installing.is_some() {
+        let progress = &state.speech_install_progress;
+        let mut live = format!(
+            "{} · {}",
+            speech_step_label(state.speech_installing),
+            progress.label()
+        );
+        if let Some(size) = progress.size_label() {
+            live.push_str(" · ");
+            live.push_str(&size);
+        }
+        if let Some(rate) = progress.rate_label() {
+            live.push_str(" · ");
+            live.push_str(&rate);
+        }
+        details = details.push(text(live).size(theme::type_scale::CAPTION).color(warning));
+    }
+    if app == ManagedApp::Browser && state.engine_managed {
         details = details.push(
             text("Managed by the Microsoft Store")
                 .size(theme::type_scale::CAPTION)
@@ -2976,7 +3096,8 @@ fn app_info<'a>(state: &'a State, index: usize, fade: f32) -> Element<'a, HomeMe
         );
     }
 
-    if state.engine_update_ready
+    if app == ManagedApp::Browser
+        && state.engine_update_ready
         && let Some(latest) = &state.engine_latest_version
     {
         details = details.push(
@@ -2984,7 +3105,8 @@ fn app_info<'a>(state: &'a State, index: usize, fade: f32) -> Element<'a, HomeMe
                 .size(theme::type_scale::CAPTION)
                 .color(warning),
         );
-    } else if state.engine_version.is_none()
+    } else if app == ManagedApp::Browser
+        && state.engine_version.is_none()
         && let Some(latest) = &state.engine_latest_version
     {
         details = details.push(
@@ -2994,14 +3116,16 @@ fn app_info<'a>(state: &'a State, index: usize, fade: f32) -> Element<'a, HomeMe
         );
     }
 
-    if let Some(size) = state.engine_size.filter(|size| *size > 0) {
+    if app == ManagedApp::Browser
+        && let Some(size) = state.engine_size.filter(|size| *size > 0)
+    {
         details = details.push(
             text(format!("Size on disk: {}", format_size(size)))
                 .size(theme::type_scale::CAPTION)
                 .color(muted),
         );
     }
-    if state.engine_pending_size > 0 {
+    if app == ManagedApp::Browser && state.engine_pending_size > 0 {
         details = details.push(
             text(format!(
                 "Pending cleanup: {}",
@@ -3011,14 +3135,16 @@ fn app_info<'a>(state: &'a State, index: usize, fade: f32) -> Element<'a, HomeMe
             .color(dimc),
         );
     }
-    if state.engine_restart_required {
+    if app == ManagedApp::Browser && state.engine_restart_required {
         details = details.push(
             text("Restart SDSC Utils to finish the update.")
                 .size(theme::type_scale::CAPTION)
                 .color(warning),
         );
     }
-    if let Some(error) = &state.install_error {
+    if app == ManagedApp::Browser
+        && let Some(error) = &state.install_error
+    {
         details = details.push(
             text(error.as_str())
                 .size(theme::type_scale::CAPTION)
@@ -3028,10 +3154,87 @@ fn app_info<'a>(state: &'a State, index: usize, fade: f32) -> Element<'a, HomeMe
         );
     }
 
-    if let Some(changelog) = state
-        .engine_changelog
-        .as_deref()
-        .filter(|text| !text.trim().is_empty())
+    if app == ManagedApp::Dictation {
+        let (runtime_status, runtime_color) = dictation_step_status(
+            state,
+            SpeechInstallKind::Runtime,
+            state.speech_runtime_ready,
+            muted,
+            warning,
+            dimc,
+        );
+        let (runtime_status, runtime_color) =
+            if state.speech_runtime_stale && state.speech_installing.is_none() {
+                ("Update ready".to_string(), warning)
+            } else {
+                (runtime_status, runtime_color)
+            };
+        let runtime_version = state
+            .speech_runtime_version
+            .as_deref()
+            .map(|v| format!(" v{v}"))
+            .unwrap_or_default();
+        let runtime_size = if state.speech_runtime_size > 0 {
+            format!(" · {}", format_size(state.speech_runtime_size))
+        } else {
+            String::new()
+        };
+        details = details.push(
+            text(format!(
+                "1 · Engine runtime{runtime_version}{runtime_size} — {runtime_status}"
+            ))
+            .size(theme::type_scale::CAPTION)
+            .color(runtime_color),
+        );
+        let (model_status, model_color) = dictation_step_status(
+            state,
+            SpeechInstallKind::Model,
+            state.speech_model_ready,
+            muted,
+            warning,
+            dimc,
+        );
+        let (model_status, model_color) =
+            if state.speech_model_stale && state.speech_installing.is_none() {
+                ("Update ready".to_string(), warning)
+            } else {
+                (model_status, model_color)
+            };
+        let model_label = state
+            .speech_model_label
+            .clone()
+            .unwrap_or_else(|| "Speech model".to_string());
+        let model_size = if state.speech_model_size > 0 {
+            format!(" ({})", format_size(state.speech_model_size))
+        } else {
+            String::new()
+        };
+        details = details.push(
+            text(format!("2 · {model_label}{model_size} — {model_status}"))
+                .size(theme::type_scale::CAPTION)
+                .color(model_color),
+        );
+        if let Some(error) = &state.speech_install_error {
+            details = details.push(
+                text(error.as_str())
+                    .size(theme::type_scale::CAPTION)
+                    .color(warning)
+                    .width(Fill)
+                    .wrapping(Wrapping::Word),
+            );
+        }
+        details = details.push(
+            text("Runs fully on-device (sherpa) — nothing leaves the machine.")
+                .size(theme::type_scale::CAPTION)
+                .color(muted),
+        );
+    }
+
+    if app == ManagedApp::Browser
+        && let Some(changelog) = state
+            .engine_changelog
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
     {
         details = details
             .push(space().height(6))
@@ -3106,6 +3309,8 @@ fn tile_copy(tile: HomeTile) -> (&'static str, &'static str) {
     match tile {
         HomeTile::Launcher => (svg_icon::GAME_SVG, "Launcher"),
         HomeTile::Browser => (svg_icon::GLOBE_SVG, "Browser"),
+        HomeTile::Keyboard => (svg_icon::KEYBOARD_SVG, "Keyboard"),
+        HomeTile::Dictation => (svg_icon::MIC_SVG, "Dictation"),
     }
 }
 
@@ -3226,8 +3431,16 @@ mod tests {
         assert_eq!(state.selected_tile(), HomeTile::Launcher);
         assert!(state.move_x(1).moved());
         assert_eq!(state.selected_tile(), HomeTile::Browser);
+        assert!(state.move_x(1).moved());
+        assert_eq!(state.selected_tile(), HomeTile::Keyboard);
+        assert!(state.move_x(1).moved());
+        assert_eq!(state.selected_tile(), HomeTile::Dictation);
         // Right at the last tile is rejected, not wrapped.
         assert!(!state.move_x(1).moved());
+        assert_eq!(state.selected_tile(), HomeTile::Dictation);
+        assert!(state.move_x(-1).moved());
+        assert_eq!(state.selected_tile(), HomeTile::Keyboard);
+        assert!(state.move_x(-1).moved());
         assert_eq!(state.selected_tile(), HomeTile::Browser);
         assert!(state.move_x(-1).moved());
         assert_eq!(state.selected_tile(), HomeTile::Launcher);
@@ -3332,6 +3545,8 @@ mod tests {
         state.on_open(false, true);
         assert!(!state.tile_enabled(HomeTile::Launcher));
         assert!(state.tile_enabled(HomeTile::Browser));
+        assert!(state.tile_enabled(HomeTile::Keyboard));
+        assert!(state.tile_enabled(HomeTile::Dictation));
     }
 
     #[test]
@@ -3382,6 +3597,57 @@ mod tests {
         state.uninstall_done(None);
         assert_eq!(state.app_status(ManagedApp::Browser), "Not installed");
         assert!(!state.busy());
+    }
+
+    #[test]
+    fn dictation_manager_installs_in_two_steps() {
+        let mut state = State::default();
+        // Nothing installed: dimmed, Install first.
+        assert!(state.app_dimmed(ManagedApp::Dictation));
+        assert_eq!(state.app_status(ManagedApp::Dictation), "Not installed");
+        assert_eq!(
+            state.app_actions(1),
+            vec![AppAction::Install, AppAction::Info]
+        );
+        // Runtime step running: Cancel offered, step shown in status.
+        state.speech_installing = Some(SpeechInstallKind::Runtime);
+        assert_eq!(
+            state.app_actions(1),
+            vec![AppAction::Cancel, AppAction::Info]
+        );
+        assert_eq!(state.app_status(ManagedApp::Dictation), "Preparing");
+        // Runtime done, model step running.
+        state.speech_installing = Some(SpeechInstallKind::Model);
+        state.speech_runtime_ready = true;
+        assert!(state.app_dimmed(ManagedApp::Dictation));
+        // Cancelling hides Cancel.
+        state.speech_install_progress.phase = EnginePhase::Cancelling;
+        assert_eq!(state.app_actions(1), vec![AppAction::Info]);
+        state.speech_install_progress = EngineProgress::default();
+        // Both steps done: installed, Uninstall offered.
+        state.speech_installing = None;
+        state.speech_model_ready = true;
+        assert!(state.speech_ready());
+        assert!(!state.app_dimmed(ManagedApp::Dictation));
+        assert_eq!(state.app_status(ManagedApp::Dictation), "Installed");
+        assert_eq!(
+            state.app_actions(1),
+            vec![AppAction::Uninstall, AppAction::Info]
+        );
+        // A newer fetched manifest offers Update instead.
+        state.speech_runtime_stale = true;
+        state.speech_update_ready = true;
+        assert_eq!(state.app_status(ManagedApp::Dictation), "Update ready");
+        assert_eq!(
+            state.app_actions(1),
+            vec![AppAction::Update, AppAction::Uninstall, AppAction::Info]
+        );
+        // An in-flight update still offers Cancel, like a fresh install.
+        state.speech_installing = Some(SpeechInstallKind::Runtime);
+        assert_eq!(
+            state.app_actions(1),
+            vec![AppAction::Cancel, AppAction::Info]
+        );
     }
 
     #[test]
@@ -3464,15 +3730,10 @@ mod tests {
         assert!(!state.settings_visible(SETTINGS_DOWNLOAD));
         assert!(state.settings_visible(SETTINGS_STRENGTH));
         state.settings_focus = SETTINGS_STRENGTH;
-        // Download cap is hidden, but speech rows follow it: engine, model, stop.
-        assert!(state.settings_move(1).moved());
-        assert_eq!(state.settings_focus, SETTINGS_SPEECH_ENGINE);
-        assert!(state.settings_move(1).moved());
-        assert_eq!(state.settings_focus, SETTINGS_SPEECH_MODEL);
+        // Download cap is hidden and nothing visible follows it (Dictation
+        // installs from its tile menu, not from settings): stop.
         assert!(!state.settings_move(1).moved());
-        assert_eq!(state.settings_focus, SETTINGS_SPEECH_MODEL);
-        assert!(state.settings_move(-1).moved());
-        assert_eq!(state.settings_focus, SETTINGS_SPEECH_ENGINE);
+        assert_eq!(state.settings_focus, SETTINGS_STRENGTH);
     }
 
     #[test]

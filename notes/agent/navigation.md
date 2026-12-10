@@ -1,6 +1,6 @@
 # Navigation and feedback — current contract
 
-**Status:** current · **Last verified:** 2026-12-10 (OSK suggestion-strip mapping)
+**Status:** current · **Last verified:** 2026-12-10 (keyboard buffer field + Done confirm, uncommitted)
 **When to read:** adding or changing controller focus movement, list bounds,
 menu/dropdown behavior, held-stick repeat, or UI sound/haptic cue ownership.
 **Owns:** `src/domain/navigation.rs`, `src/domain/pad.rs`
@@ -83,16 +83,24 @@ Preserve `NavBank` feel unless a deliberate tuning change is requested:
 | Browser tabs | Tab row (plus + tabs), bookmark strip | Horizontal row + bookmark list; Down/Up are graph edges. |
 | Browser bookmark strip | Bookmarks | Triangle removes; opening creates a new tab. |
 | Launcher | Games strip, selector menus, settings drawer | Games strip keeps linear skip/scroll; selectors use `NavList`. |
-| OSK | Key grid + suggestion strip | Pull-model `OskSurface` + `OskInputSlot`; menu profile. See below. |
+| Data input | ModeSelect chooser, key grid + suggestion strip, dictation rows | Pull-model `DataInputSurface` + `DataInputSlot`; menu profile. See below. |
 | Settings/Configure | Mouse/keyboard only | No pad navigation in the current contract. |
 
-### OSK suggestion strip
+### Data-input text field, suggestion strip, and chooser
+
+The keyboard card shows the committed buffer in a text field above the
+suggestion strip (typed context, caret, placeholder when empty), then the
+QWERTY grid. Universal sessions label the Enter key **Done** (copy + close +
+auto-paste); field sessions keep **Enter** (submit to the host). A background
+page losing focus never dismisses a universal session (`page_blur` guard);
+field flows still close on blur.
 
 Word-complete suggestions (`src/predict/`: ESDB lexicon + recency-ordered game-title overlay) render above the QWERTY grid while the trailing word has completions. Same clamp-only, cue-on-accept rules as every list.
 
 - **Up** from the top grid row enters the strip (nearest cell); **Left/Right** move with clamp-only bounds (silent at the ends); **Down** returns to the grid; **Up** while in the strip is a silent no-op.
-- **Cross** inserts only the completion remainder through the normal text path (`osk.predict.commit`); **Circle** closes the OSK as usual. No auto-insert, no trailing space; the strip hides when the word is complete.
+- **Cross** inserts only the completion remainder through the normal text path (`osk.predict.commit`, wire-stable trace name); **Circle** steps back to the ModeSelect chooser on field flows and dismisses on direct preset flows. No auto-insert, no trailing space; the strip hides when the word is complete.
 - Rejected/no-op moves are silent; accepted moves and the commit own exactly one cue each. `osk.predict.suggest` traces only when suggestions exist.
+- ModeSelect moves (Up/Down between Keyboard/Dictation) and activation (Cross) follow the same one-cue rule; Left/Right are silent no-ops.
 
 ## Cue ownership
 

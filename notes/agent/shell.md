@@ -1,6 +1,6 @@
 # Shell, Home, and Launcher — current contract
 
-**Status:** current · **Last verified:** 2026-12-04
+**Status:** current · **Last verified:** 2026-12-09 (Home Keyboard/Dictation tiles, pre-shell foreground)
 **When to read:** changing the shared fullscreen window, PS/Circle screen
 behavior, Home, Launcher, focus recovery, the shell cursor, the backdrop, toast
 hosting, screen transitions, or shell-level raw-key routing.
@@ -53,8 +53,8 @@ toast host.
 Home is the PS hub and app switcher. It is a full-screen peer of Launcher and
 Browser, not an overlay on top of them.
 
-- The card is compact and icon-first: branding header, Launcher/Browser tiles,
-  and action hints. The controllers live in the right-hand dock. The Browser
+- The card is compact and icon-first: branding header, Launcher/Browser/
+  Keyboard/Dictation tiles, and action hints. The controllers live in the right-hand dock. The Browser
   tile stays visible; a missing engine shows an inline Install state, and
   Triangle opens its actions/Info popup.
 - Home opens on PS, on auto-open, from Circle out of Launcher, or from Circle in
@@ -72,6 +72,10 @@ Browser, not an overlay on top of them.
   Intentional power-off skips the next connect cooldown only when that pad was
   the sole live controller. See
   [toast-troubleshooting.md](../reference/toast-troubleshooting.md).
+- **Pre-shell foreground:** when Home opens over a hidden shell, the current
+  foreground HWND is remembered. Universal data-input commits restore it and
+  auto-paste; if no shell/overlay owns the screen the paste is skipped and the
+  clipboard stays available for a manual paste.
 - Home is controller/keyboard only. Clicking the backdrop acts like Circle.
 
 ### Launcher

@@ -38,6 +38,10 @@ pub const INFO_SVG: &str = include_str!("../../assets/icons/info.svg");
 pub const SPINNER_SVG: &str = include_str!("../../assets/icons/spinner.svg");
 /// Disclosure chevron; rotated 90° when a row is expanded.
 pub const CHEVRON_SVG: &str = include_str!("../../assets/icons/chevron.svg");
+/// Controller keyboard tile on Home.
+pub const KEYBOARD_SVG: &str = include_str!("../../assets/icons/keyboard.svg");
+/// Dictation tile on Home.
+pub const MIC_SVG: &str = include_str!("../../assets/icons/mic.svg");
 
 /// Canonical DualSense body fill in [`DUALSENSE_SVG`].
 pub const BODY_HEX: &str = "#EBEBF0";

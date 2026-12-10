@@ -8,3 +8,4 @@ pub mod gesture;
 pub mod navigation;
 pub mod pad;
 pub mod protocol;
+pub mod version;

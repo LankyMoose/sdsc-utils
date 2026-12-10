@@ -486,7 +486,7 @@ impl App {
 
     /// Replay text injection: press+release each character through the real
     /// browser key handler. Never touches the OS keyboard. Tasks are chained so
-    /// header/OSK invalidations and commits land before the next replay step.
+    /// header/data-input invalidations and commits land before the next replay step.
     #[cfg(debug_assertions)]
     pub(crate) fn replay_type_text(&mut self, text: &str) -> Task<Message> {
         let events = crate::browser::keys::synthetic_text(text, iced::keyboard::Modifiers::empty());
@@ -816,8 +816,8 @@ impl App {
             return self.commit_browser_url_edit();
         }
         self.browser.panel.start_url_edit();
-        let session = BrowserUrlOskSession::with_history(&self.browser.panel.session);
-        self.request_osk_open(Box::new(session))
+        let session = BrowserUrlDataInputSession::with_history(&self.browser.panel.session);
+        self.request_data_input(Box::new(session), None)
     }
 
     /// Commit the URL draft through the same navigate funnel as page links.
@@ -826,10 +826,10 @@ impl App {
             return Task::none();
         }
         let draft = self.browser.panel.url_draft.trim().to_string();
-        let osk_for_url = self.osk.state.open && self.browser.panel.url_editing;
+        let input_for_url = self.data_input.state.open && self.browser.panel.url_editing;
         self.browser.panel.cancel_url_edit();
-        let close = if osk_for_url {
-            self.close_osk("url_commit")
+        let close = if input_for_url {
+            self.close_data_input("url_commit")
         } else {
             Task::none()
         };
@@ -848,18 +848,19 @@ impl App {
         close.chain(navigate).chain(focus).chain(redraw)
     }
 
-    /// Cancel URL editing and dismiss the OSK when it belongs to the URL well.
+    /// Cancel URL editing and dismiss data input when it belongs to the URL well.
     pub(crate) fn cancel_browser_url_edit(&mut self) -> Task<Message> {
-        if self.osk.state.open && self.browser.panel.url_editing {
-            return self.close_osk("url_cancel");
+        if self.data_input.state.open && self.browser.panel.url_editing {
+            return self.close_data_input("url_cancel");
         }
         self.browser.panel.cancel_url_edit();
         self.invalidate_browser_window()
     }
 
     /// Force the Browser window to redraw after header-only state changes.
-    /// The debug replay `text` path drops returned tasks, but the OSK/hardware
-    /// editing paths chain this so the URL draft is visible as it grows.
+    /// The debug replay `text` path drops returned tasks, but the
+    /// data-input/hardware editing paths chain this so the URL draft is
+    /// visible as it grows.
     pub(crate) fn invalidate_browser_window(&self) -> Task<Message> {
         self.browser_window
             .map(crate::ui::layout::invalidate_window)
@@ -867,8 +868,8 @@ impl App {
     }
 
     /// Hardware-keyboard editing of the URL draft. The system keyboard feeds
-    /// the same state through `apply_osk_*`; neither path reaches CEF while
-    /// the URL well owns text.
+    /// the same state through `apply_data_input_*`; neither path reaches CEF
+    /// while the URL well owns text.
     pub(super) fn on_browser_url_key(
         &mut self,
         raw: crate::browser::keys::RawKey,

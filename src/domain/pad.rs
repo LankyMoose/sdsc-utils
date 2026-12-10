@@ -42,8 +42,8 @@ pub struct InputHub {
     edge_tx: Mutex<Option<iced::futures::channel::mpsc::Sender<InputEdge>>>,
     /// Display-rate / meaningful-change gate for analog edges (actions bypass).
     gate: Mutex<EdgeGate>,
-    /// Latest all-pad analog snapshot for the pull-model OSK widget.
-    osk_slot: Arc<OskInputSlot>,
+    /// Latest all-pad analog snapshot for the pull-model data-input widget.
+    data_input_slot: Arc<DataInputSlot>,
     /// Browser engine mode: cursor pulls the snapshot, so the edge bridge only
     /// forwards actions and rest↔active wake-ups.
     browser_listening: std::sync::atomic::AtomicBool,
@@ -75,7 +75,7 @@ impl InputHub {
             snapshot: Mutex::new(InputSnapshot::default()),
             edge_tx: Mutex::new(None),
             gate: Mutex::new(EdgeGate::default()),
-            osk_slot: Arc::new(OskInputSlot::default()),
+            data_input_slot: Arc::new(DataInputSlot::default()),
             browser_listening: std::sync::atomic::AtomicBool::new(false),
             #[cfg(debug_assertions)]
             replay_reading: Mutex::new(None),
@@ -96,7 +96,7 @@ impl InputHub {
             guard.published_at = Instant::now();
             guard.reason = reason;
             guard.readings = readings;
-            self.osk_slot.publish(&guard.readings, guard.seq);
+            self.data_input_slot.publish(&guard.readings, guard.seq);
             SnapshotMeta {
                 published_at: guard.published_at,
                 seq: guard.seq,
@@ -175,7 +175,7 @@ impl InputHub {
             *guard = Some(tx);
         }
         // A fresh listener must see the next sample even if the worker state
-        // has not changed (e.g. OSK opens while a stick is held at rest).
+        // has not changed (e.g. data input opens while a stick is held at rest).
         if let Ok(mut gate) = self.gate.lock() {
             *gate = EdgeGate::default();
         }
@@ -250,20 +250,20 @@ impl InputHub {
         }
     }
 
-    /// Pull-model OSK source. Enabled while the overlay is open; the keyboard
-    /// widget polls it directly instead of receiving `PadInput` messages.
-    pub fn osk_slot(&self) -> Arc<OskInputSlot> {
-        Arc::clone(&self.osk_slot)
+    /// Pull-model data-input source. Enabled while the overlay is open; the
+    /// overlay widget polls it directly instead of receiving `PadInput` messages.
+    pub fn data_input_slot(&self) -> Arc<DataInputSlot> {
+        Arc::clone(&self.data_input_slot)
     }
 
-    /// Toggle analog publication into the pull-model OSK slot.
-    pub fn set_osk_listening(&self, enabled: bool) {
-        self.osk_slot.set_enabled(enabled);
+    /// Toggle analog publication into the pull-model data-input slot.
+    pub fn set_data_input_listening(&self, enabled: bool) {
+        self.data_input_slot.set_enabled(enabled);
     }
 
-    /// True while the OSK owns the pad (edge stream becomes wake-only).
-    pub fn osk_listening(&self) -> bool {
-        self.osk_slot.is_enabled()
+    /// True while data input owns the pad (edge stream becomes wake-only).
+    pub fn data_input_listening(&self) -> bool {
+        self.data_input_slot.is_enabled()
     }
 
     /// Browser engine mode: cursor pulls the snapshot, so analog-only edges
@@ -279,25 +279,23 @@ impl InputHub {
     }
 }
 
-/// Latest all-pad analog state for the pull-model OSK widget.
+/// Latest all-pad analog state for the pull-model data-input widget.
 ///
-/// Fed from every HID publication (not the gated edge stream): the OSK needs
+/// Fed from every HID publication (not the gated edge stream): the overlay needs
 /// the current stick/trigger state at display rate without a global message.
 #[derive(Debug, Default)]
-pub struct OskInputSlot {
-    state: Mutex<OskSlotState>,
+pub struct DataInputSlot {
+    state: Mutex<DataInputSlotState>,
     enabled: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Default)]
-struct OskSlotState {
+struct DataInputSlotState {
     seq: u64,
     readings: Vec<NavReading>,
-    /// Debug replay frames, consumed one per widget poll (press then release).
-    replay: std::collections::VecDeque<Vec<NavReading>>,
 }
 
-impl OskInputSlot {
+impl DataInputSlot {
     pub fn set_enabled(&self, enabled: bool) {
         self.enabled
             .store(enabled, std::sync::atomic::Ordering::Relaxed);
@@ -317,37 +315,10 @@ impl OskInputSlot {
         }
     }
 
-    /// Debug replay: queue a synthetic frame for the pull-model widget.
-    #[cfg(debug_assertions)]
-    pub fn push_replay(&self, readings: Vec<NavReading>) {
-        if let Ok(mut guard) = self.state.lock() {
-            guard.replay.push_back(readings);
-        }
-    }
-
-    /// True while debug replay frames are still queued.
-    pub fn has_replay(&self) -> bool {
-        #[cfg(debug_assertions)]
-        let has = self
-            .state
-            .lock()
-            .map(|guard| !guard.replay.is_empty())
-            .unwrap_or(false);
-        #[cfg(not(debug_assertions))]
-        let has = false;
-        has
-    }
-
     /// Latest `(sequence, readings)`; a sequence change means new analog data.
     pub fn read(&self) -> (u64, Vec<NavReading>) {
         match self.state.lock() {
-            Ok(mut guard) => {
-                if let Some(readings) = guard.replay.pop_front() {
-                    guard.seq = guard.seq.saturating_add(1);
-                    return (guard.seq, readings);
-                }
-                (guard.seq, guard.readings.clone())
-            }
+            Ok(guard) => (guard.seq, guard.readings.clone()),
             Err(_) => (0, Vec::new()),
         }
     }
@@ -1060,7 +1031,7 @@ impl Default for NavProfile {
 }
 
 impl NavProfile {
-    /// Launcher / Home / OSK DQ. Values are the shipped menu feel; tune here.
+    /// Launcher / Home / data-input DQ. Values are the shipped menu feel; tune here.
     pub const MENU: Self = Self {
         axis_deadzone: STICK_AXIS_DEADZONE,
         combined_deadzone: STICK_COMBINED_DEADZONE,
@@ -1072,7 +1043,7 @@ impl NavProfile {
         repeat_feedback: true,
     };
 
-    /// Digital D-pad surface (OSK Grid, Browser cursor jumps). Same repeat
+    /// Digital D-pad surface (data-input grid, Browser cursor jumps). Same repeat
     /// schedule as the menu; sticks are ignored by the caller's mask.
     pub const DPAD: Self = Self {
         axis_deadzone: 0.0,
@@ -1161,8 +1132,8 @@ impl NavInput {
         }
     }
 
-    /// Build a raw input, then shape the stick with `profile`. Use for OSK DQ
-    /// and any other raw-stick host; prepared combined vectors pass
+    /// Build a raw input, then shape the stick with `profile`. Use for
+    /// data-input DQ and any other raw-stick host; prepared combined vectors pass
     /// [`NavProfile::MENU`] already shaped (x/y effectively unchanged because
     /// the residual/deadzone are already applied upstream).
     pub fn shaped_from_sample(
@@ -3536,14 +3507,14 @@ mod tests {
     }
 
     #[test]
-    fn osk_slot_tracks_every_hid_publication() {
+    fn data_input_slot_tracks_every_hid_publication() {
         let hub = InputHub::new();
-        hub.set_osk_listening(true);
+        hub.set_data_input_listening(true);
         hub.publish(
             vec![reading("a", PadSample::default())],
             SnapshotReason::Sample,
         );
-        let slot = hub.osk_slot();
+        let slot = hub.data_input_slot();
         let (seq, readings) = slot.read();
         assert_eq!(seq, 1);
         assert_eq!(readings.len(), 1);

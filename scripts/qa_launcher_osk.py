@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Launcher Settings system-OSK proof (no OS input).
+"""Launcher Settings system data-input proof (no OS input).
 
 Opens Add shortcut in Launcher edit mode, pads focus between Title and
-Arguments, opens the system OSK with Cross on each field, types with the
-single QWERTY focus (D-pad move, Cross type), saves with Options (Enter), and
-verifies the committed manual entry in games.json. Cross must never save while
-the form is open.
+Arguments, opens the chooser with Cross on each field (Cross again activates
+the keyboard), types with the single QWERTY focus (D-pad move, Cross type),
+saves with Options (Enter), and verifies the committed manual entry in
+games.json. Cross must never save while the form is open.
 """
 
 from __future__ import annotations
@@ -58,16 +58,19 @@ def main() -> int:
             "action": "manual_add",
             "params": {"target": r"C:\Windows\notepad.exe", "title": ""},
         },
-        # Cross on focused Title opens the system OSK. Type "qa": Q is the
-        # initial focus, then Down moves to A.
+        # Cross on focused Title opens the chooser; Cross again activates the
+        # keyboard. Type "qa": Q is the initial focus, then Down moves to A.
+        {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "launcher", "action": "pad.dir", "params": {"dir": "down"}},
         {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
-        # Circle closes the OSK; Down moves pad focus to Arguments; Cross opens
-        # the OSK for it again.
+        # Circle steps back to the chooser, Circle again closes the overlay;
+        # Down moves pad focus to Arguments; Cross opens the chooser for it.
+        {"app": "launcher", "action": "pad.tap", "params": {"button": "circle"}},
         {"app": "launcher", "action": "pad.tap", "params": {"button": "circle"}},
         {"app": "launcher", "action": "pad.dir", "params": {"dir": "down"}},
+        {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "launcher", "action": "pad.tap", "params": {"button": "cross"}},
         # X: focus Q -> A (down) -> Z (down) -> X (right).
         {"app": "launcher", "action": "pad.dir", "params": {"dir": "down"}},
@@ -145,10 +148,10 @@ def main() -> int:
             print("error: Add shortcut did not commit a manual entry", file=sys.stderr)
             return 1
         if manual[0].get("title") != "qa":
-            print("error: Title draft did not receive the OSK text", file=sys.stderr)
+            print("error: Title draft did not receive the input text", file=sys.stderr)
             return 1
         if manual[0].get("args") != "x":
-            print("error: Arguments draft did not receive the OSK text", file=sys.stderr)
+            print("error: Arguments draft did not receive the input text", file=sys.stderr)
             return 1
 
         trace_dir = next(sandbox.glob("trace/session-*"), None) if sandbox else None
@@ -156,7 +159,7 @@ def main() -> int:
         opens = [row for row in platform if row.get("event") == "osk.open"]
         targets = {row.get("target") for row in opens}
         if "Shortcut title" not in targets or "Shortcut arguments" not in targets:
-            print(f"error: OSK did not open for both fields: {targets}", file=sys.stderr)
+            print(f"error: input did not open for both fields: {targets}", file=sys.stderr)
             return 1
         if not offscreen.report():
             return 1

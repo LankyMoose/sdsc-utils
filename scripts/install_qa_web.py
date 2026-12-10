@@ -13,13 +13,21 @@ One loopback process serves:
     /repos/LankyMoose/sdsc-utils/releases/latest
                                         fake GitHub release API
     /engine-manifest                    BrowserEngine DLC manifest
+    /sherpa-runtime-manifest            sherpa runtime DLC manifest
+    /sherpa-model-manifest              sherpa model DLC manifest
     /downloads/<file>                   engine DLC zip
+    /downloads/sherpa/<file>            sherpa runtime tarball + model files
 
-The point of the console is to run a standalone install that has **no CEF
-engine yet**. `Build & launch` builds the app, copies only the exe into the
-QA install, points `APPDATA` at a private directory, and starts it. The Home
-then shows Browser as not installed; its Install action downloads the engine
-zip from this server and attaches CEF without restarting the app.
+The point of the console is to run a standalone install that has **no DLC
+yet**. `Build & launch` builds the app, copies only the exe into the QA
+install, points `APPDATA` at a private directory, and starts it. Home then
+shows Browser and Dictation as not installed; their Install actions download
+from this server and attach in-process without restarting the app.
+
+DLCs are handled through one loopback shape: a manifest route plus local
+payload files under `/downloads/`. The Browser engine is a single zip; the
+sherpa runtime is a tarball; the sherpa model is a per-file set (each file
+carries its own SHA-256, mirroring the HF layout).
 
 Check `Preinstall engine in APPDATA` to copy the engine into the private
 `%APPDATA%\\sdsc-utils` store, for the already-installed path. The portable zip
@@ -29,7 +37,11 @@ private appdata, including any engine downloaded during a previous walk-through.
 The app reads `SDSC_UPDATE_API_URL` in debug builds or release builds
 compiled with `--features qa-feed`; `SDSC_CEF_DLC_URL`/`SHA256` drive the
 engine install. `SDSC_CEF_NO_BUILD_FALLBACK=1` stops the app from finding the
-build machine's CEF runtime, so a clean install really is clean.
+build machine's CEF runtime, so a clean install really is clean. The sherpa
+side mirrors it: `SDSC_SHERPA_RUNTIME_MANIFEST_URL` and
+`SDSC_SHERPA_MODEL_MANIFEST_URL` point at the loopback manifests, or the
+`SDSC_SHERPA_RUNTIME_DIR` / `SDSC_SHERPA_MODEL_DIR` overrides skip installs
+entirely by using a directory directly.
 """
 
 import argparse
@@ -40,6 +52,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import traceback
@@ -78,6 +91,17 @@ CEF_FILES = [
 CEF_DIRS = ["locales", "swiftshader"]
 TAG_RE = re.compile(r"^v?\d+\.\d+\.\d+$")
 GITHUB_RELEASE_PREFIX = "https://github.com/"
+
+# Local sherpa fixtures for loopback DLC payloads. When set, the console
+# builds installable payloads from these dirs instead of requiring network
+# downloads; the app then installs them through the normal Dictation flow.
+SHERPA_QA_RUNTIME_DIR = os.environ.get("SDSC_SHERPA_QA_RUNTIME_DIR", "").strip()
+SHERPA_QA_MODEL_DIR = os.environ.get("SDSC_SHERPA_QA_MODEL_DIR", "").strip()
+
+# License/source shown in the loopback manifests (QA-only values; the app
+# surfaces them in its install-consent text).
+SHERPA_QA_LICENSE = "QA loopback fixture (unlicensed)"
+SHERPA_QA_SOURCE = "loopback fixture"
 
 
 def cargo_version() -> str:
@@ -239,6 +263,70 @@ def engine_appdata_present(appdata: Path) -> bool:
     return (root / "cef-engine" / "libcef.dll").is_file()
 
 
+def _find_prefixed(files: list[Path], prefix: str, suffix: str) -> Path | None:
+    """Deterministic pick mirroring `find_one` (lexicographically smallest)."""
+    matches = sorted(
+        (p for p in files if p.name.startswith(prefix) and p.name.endswith(suffix)),
+        key=lambda p: p.name,
+    )
+    return matches[0] if matches else None
+
+
+def speech_fixture_model_files(fixture: Path) -> list[Path]:
+    """Model file set mirroring the app's `find_model_files` (encoder*,
+    decoder*, joiner* `.onnx` + exact `tokens.txt`)."""
+    if not fixture.is_dir():
+        return []
+    entries = [p for p in fixture.iterdir() if p.is_file()]
+    picked = [
+        _find_prefixed(entries, "encoder", ".onnx"),
+        _find_prefixed(entries, "decoder", ".onnx"),
+        _find_prefixed(entries, "joiner", ".onnx"),
+    ]
+    if any(p is None for p in picked):
+        return []
+    tokens = fixture / "tokens.txt"
+    if not tokens.is_file():
+        return []
+    return [*picked, tokens]
+
+
+def speech_appdata_present_for_data_dir(data_dir: Path) -> dict:
+    """Mirror the app resolvers against a data dir (`resolve_*` read pointers
+    under `<data>/lib/sherpa/`)."""
+    lib = data_dir / "lib" / "sherpa"
+    present = {"runtime": False, "model": False}
+    try:
+        pointer = (lib / "current-runtime.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        pointer = ""
+    if pointer:
+        path = Path(pointer)
+        if not path.is_absolute():
+            path = data_dir / path
+        present["runtime"] = (
+            path.is_dir()
+            and (path / "sherpa-onnx-c-api.dll").is_file()
+            and (path / "onnxruntime.dll").is_file()
+        )
+    try:
+        pointer = (lib / "current-model.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        pointer = ""
+    if pointer:
+        path = Path(pointer)
+        if not path.is_absolute():
+            path = data_dir / path
+        present["model"] = bool(path.is_dir() and speech_fixture_model_files(path))
+    return present
+
+
+def speech_appdata_present(appdata: Path) -> dict:
+    """Presence check for a console-managed install (`appdata` holds the
+    `sdsc-utils` data dir)."""
+    return speech_appdata_present_for_data_dir(appdata / "sdsc-utils")
+
+
 class Console:
     def __init__(self, port: int):
         self.port = port
@@ -272,7 +360,12 @@ class Console:
             self.engine_version,
             self.engine_changelog,
             self.msix_mock,
+            self.speech_preinstalled,
+            self.speech_runtime_version,
+            self.speech_model_id,
+            self.speech_model_label,
         ) = self.load_state()
+        self.speech: dict | None = None
         OUT.mkdir(parents=True, exist_ok=True)
         DOWNLOADS.mkdir(parents=True, exist_ok=True)
         PORTABLE.mkdir(parents=True, exist_ok=True)
@@ -305,6 +398,10 @@ class Console:
         engine_version = "1.0.0"
         engine_changelog = "- Initial Browser engine package."
         msix_mock = False
+        speech_preinstalled = False
+        speech_runtime_version = "qa-1"
+        speech_model_id = "qa-model"
+        speech_model_label = "QA loopback model (en-us)"
         try:
             raw = json.loads(STATE_PATH.read_text(encoding="utf-8"))
             saved = raw.get("manifest")
@@ -316,6 +413,12 @@ class Console:
             engine_version = str(raw.get("engine_version", engine_version))
             engine_changelog = str(raw.get("engine_changelog", engine_changelog))
             msix_mock = bool(raw.get("msix_mock", False))
+            speech_preinstalled = bool(raw.get("speech_preinstalled", False))
+            speech_runtime_version = str(
+                raw.get("speech_runtime_version", speech_runtime_version)
+            )
+            speech_model_id = str(raw.get("speech_model_id", speech_model_id))
+            speech_model_label = str(raw.get("speech_model_label", speech_model_label))
         except (OSError, ValueError):
             pass
         tag = normalize_tag(str(manifest.get("tag_name", "")))
@@ -334,7 +437,17 @@ class Console:
         if not url:
             url = f"https://github.com/LankyMoose/sdsc-utils/releases/tag/{tag}"
         manifest["html_url"] = url
-        return manifest, engine_preinstalled, engine_version, engine_changelog, msix_mock
+        return (
+            manifest,
+            engine_preinstalled,
+            engine_version,
+            engine_changelog,
+            msix_mock,
+            speech_preinstalled,
+            speech_runtime_version,
+            speech_model_id,
+            speech_model_label,
+        )
 
     def save_state(self):
         with self.lock:
@@ -347,6 +460,10 @@ class Console:
                         "engine_version": self.engine_version,
                         "engine_changelog": self.engine_changelog,
                         "msix_mock": self.msix_mock,
+                        "speech_preinstalled": self.speech_preinstalled,
+                        "speech_runtime_version": self.speech_runtime_version,
+                        "speech_model_id": self.speech_model_id,
+                        "speech_model_label": self.speech_model_label,
                     },
                     indent=2,
                 )
@@ -372,6 +489,7 @@ class Console:
                     "exe": str(exe),
                     "sidecar": (entry / "cef" / "libcef.dll").is_file(),
                     "engine_appdata": engine_appdata_present(appdata),
+                    "speech_appdata": speech_appdata_present(appdata),
                     "mode": ":".join(mode.split(":")[:2]),
                     "appdata": str(appdata),
                 }
@@ -383,6 +501,12 @@ class Console:
     def engine_manifest_url(self):
         return f"http://127.0.0.1:{self.port}/engine-manifest"
 
+    def speech_runtime_manifest_url(self):
+        return f"http://127.0.0.1:{self.port}/sherpa-runtime-manifest"
+
+    def speech_model_manifest_url(self):
+        return f"http://127.0.0.1:{self.port}/sherpa-model-manifest"
+
     def engine_manifest(self):
         engine = self.engine or {}
         return {
@@ -393,6 +517,29 @@ class Console:
             "sha256": engine.get("sha256", ""),
             "size": int(engine.get("bytes", 0)),
             "changelog": self.engine_changelog,
+        }
+
+    def speech_manifests(self):
+        """Loopback manifests mirroring `RuntimeManifest` /
+        `SherpaModelManifest` JSON. Empty when no local payload is built."""
+        speech = self.speech or {}
+        runtime = speech.get("runtime") or {}
+        model = speech.get("model") or {}
+        return {
+            "runtime": {
+                "version": self.speech_runtime_version,
+                "url": runtime.get("url", ""),
+                "sha256": runtime.get("sha256", ""),
+                "size": int(runtime.get("bytes", 0)),
+            },
+            "model": {
+                "id": self.speech_model_id,
+                "label": self.speech_model_label,
+                "language": "en-us",
+                "files": model.get("files", []),
+                "license": SHERPA_QA_LICENSE,
+                "source": SHERPA_QA_SOURCE,
+            },
         }
 
     def api_state(self):
@@ -446,6 +593,11 @@ class Console:
                 "engine_version": self.engine_version,
                 "engine_changelog": self.engine_changelog,
                 "msix_mock": self.msix_mock,
+                "speech": self.speech,
+                "speech_preinstalled": self.speech_preinstalled,
+                "speech_runtime_version": self.speech_runtime_version,
+                "speech_model_id": self.speech_model_id,
+                "speech_model_label": self.speech_model_label,
                 "installed": sorted(self.installed.values(), key=lambda x: version_key(x["tag"])),
                 "requests": list(self.requests),
                 "downloads": f"http://127.0.0.1:{self.port}/downloads/",
@@ -465,6 +617,7 @@ class Console:
                     "%Y-%m-%d %H:%M:%S", time.localtime(archive.stat().st_mtime)
                 ),
             }
+        self.load_speech_state()
 
     def ensure_engine(self):
         with self.lock:
@@ -503,6 +656,165 @@ class Console:
             }
         self.log(f"engine: {archive.name} ({archive.stat().st_size:,} bytes)")
 
+    def speech_fixture_dirs(self):
+        runtime = Path(SHERPA_QA_RUNTIME_DIR) if SHERPA_QA_RUNTIME_DIR else None
+        model = Path(SHERPA_QA_MODEL_DIR) if SHERPA_QA_MODEL_DIR else None
+        if runtime is not None and not runtime.is_dir():
+            raise RuntimeError(
+                f"SDSC_SHERPA_QA_RUNTIME_DIR is not a directory: {runtime}"
+            )
+        if model is not None and not model.is_dir():
+            raise RuntimeError(f"SDSC_SHERPA_QA_MODEL_DIR is not a directory: {model}")
+        return runtime, model
+
+    def load_speech_state(self):
+        """Rebuild payload descriptors from previously built loopback files."""
+        runtime_archive = DOWNLOADS / "sherpa-runtime.tar.bz2"
+        model_dir = DOWNLOADS / "sherpa"
+        runtime = None
+        if runtime_archive.is_file():
+            runtime = {
+                "path": str(runtime_archive),
+                "url": f"http://127.0.0.1:{self.port}/downloads/sherpa-runtime.tar.bz2",
+                "sha256": sha256_file(runtime_archive),
+                "bytes": runtime_archive.stat().st_size,
+                "built_at": time.strftime(
+                    "%Y-%m-%d %H:%M:%S",
+                    time.localtime(runtime_archive.stat().st_mtime),
+                ),
+            }
+        files = []
+        if model_dir.is_dir():
+            for path in sorted(model_dir.iterdir(), key=lambda p: p.name):
+                if not path.is_file():
+                    continue
+                files.append(
+                    {
+                        "name": path.name,
+                        "url": f"http://127.0.0.1:{self.port}/downloads/sherpa/{path.name}",
+                        "sha256": sha256_file(path),
+                        "size": path.stat().st_size,
+                    }
+                )
+        model = None
+        if files:
+            model = {
+                "id": self.speech_model_id,
+                "files": files,
+                "built_at": time.strftime(
+                    "%Y-%m-%d %H:%M:%S", time.localtime(model_dir.stat().st_mtime)
+                ),
+            }
+        if runtime is not None or model is not None:
+            self.speech = {"runtime": runtime, "model": model}
+
+    def ensure_speech(self):
+        """Build loopback sherpa payloads from fixtures (or reuse them).
+
+        Raises only when fixtures are configured but unusable; with no
+        fixtures the app simply falls back to its builtin manifests.
+        """
+        runtime_dir, model_dir = self.speech_fixture_dirs()
+        if runtime_dir is None and model_dir is None:
+            return
+        self._speech_worker(runtime_dir, model_dir)
+
+    def _speech_worker(self, runtime_dir, model_dir):
+        speech = {}
+        if runtime_dir is not None:
+            dlls = [
+                runtime_dir / "sherpa-onnx-c-api.dll",
+                runtime_dir / "onnxruntime.dll",
+            ]
+            missing = [p.name for p in dlls if not p.is_file()]
+            if missing:
+                raise RuntimeError(
+                    f"sherpa runtime fixture needs {', '.join(missing)}: {runtime_dir}"
+                )
+            archive = DOWNLOADS / "sherpa-runtime.tar.bz2"
+            tmp = DOWNLOADS / "sherpa-runtime.tar.bz2.tmp"
+            with tarfile.open(tmp, "w:bz2") as tf:
+                for path in sorted(runtime_dir.rglob("*")):
+                    if path.is_file():
+                        tf.add(path, path.relative_to(runtime_dir))
+            os.replace(tmp, archive)
+            speech["runtime"] = {
+                "path": str(archive),
+                "url": f"http://127.0.0.1:{self.port}/downloads/sherpa-runtime.tar.bz2",
+                "sha256": sha256_file(archive),
+                "bytes": archive.stat().st_size,
+                "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            self.log(
+                f"speech runtime: {archive.name} ({archive.stat().st_size:,} bytes)"
+            )
+        if model_dir is not None:
+            picked = speech_fixture_model_files(model_dir)
+            if not picked:
+                raise RuntimeError(
+                    f"sherpa model fixture needs encoder*.onnx + decoder*.onnx + "
+                    f"joiner*.onnx + tokens.txt: {model_dir}"
+                )
+            dest = DOWNLOADS / "sherpa"
+            if dest.exists():
+                shutil.rmtree(dest)
+            dest.mkdir(parents=True)
+            files = []
+            for path in picked:
+                shutil.copy2(path, dest / path.name)
+                target = dest / path.name
+                files.append(
+                    {
+                        "name": path.name,
+                        "url": f"http://127.0.0.1:{self.port}/downloads/sherpa/{path.name}",
+                        "sha256": sha256_file(target),
+                        "size": target.stat().st_size,
+                    }
+                )
+            speech["model"] = {
+                "id": self.speech_model_id,
+                "files": files,
+                "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            total = sum(f["size"] for f in files)
+            self.log(
+                f"speech model: {len(files)} files ({total:,} bytes) id={self.speech_model_id}"
+            )
+        with self.lock:
+            if speech:
+                self.speech = speech
+
+    def _stage_speech_appdata(self, appdata: Path):
+        """Preinstall the speech stack: versioned runtime + model dirs with
+        current-pointer files, mirroring what the in-app installer writes."""
+        runtime_dir, model_dir = self.speech_fixture_dirs()
+        if runtime_dir is None and model_dir is None:
+            raise RuntimeError(
+                "speech preinstall needs SDSC_SHERPA_QA_RUNTIME_DIR and/or "
+                "SDSC_SHERPA_QA_MODEL_DIR fixtures"
+            )
+        root = appdata / "sdsc-utils"
+        lib = root / "lib" / "sherpa"
+        if runtime_dir is not None:
+            target = lib / "runtimes" / f"runtime-{self.speech_runtime_version}"
+            if target.exists():
+                shutil.rmtree(target)
+            shutil.copytree(runtime_dir, target)
+            (lib / "current-runtime.txt").write_text(
+                str(target.resolve()), encoding="utf-8"
+            )
+        if model_dir is not None:
+            picked = speech_fixture_model_files(model_dir)
+            if not picked:
+                raise RuntimeError(f"sherpa model fixture incomplete: {model_dir}")
+            target = lib / "models" / f"model-{self.speech_model_id}"
+            if target.exists():
+                shutil.rmtree(target)
+            target.mkdir(parents=True)
+            for path in picked:
+                shutil.copy2(path, target / path.name)
+            (lib / "current-model.txt").write_text(str(target.resolve()), encoding="utf-8")
+
     def build_flavor(self, flavor: str):
         with self.lock:
             self.building = True
@@ -534,6 +846,7 @@ class Console:
         marker: str,
         reset_appdata: bool,
         msix_mock: bool = False,
+        speech_preinstalled: bool = False,
     ):
         exe = exe_for(flavor)
         if not exe.is_file():
@@ -567,6 +880,8 @@ class Console:
         appdata.mkdir(parents=True, exist_ok=True)
         if engine_preinstalled:
             self._stage_engine_appdata(appdata)
+        if speech_preinstalled:
+            self._stage_speech_appdata(appdata)
         self.refresh_installed()
         self.log(f"install: {tag} ({flavor}, engine={'preinstalled' if engine_preinstalled else 'missing'})")
 
@@ -626,6 +941,10 @@ class Console:
                 "engine_version",
                 "engine_changelog",
                 "msix_mock",
+                "speech_preinstalled",
+                "speech_runtime_version",
+                "speech_model_id",
+                "speech_model_label",
             )
             if key in payload
         }
@@ -651,6 +970,12 @@ class Console:
                 payload.get("engine_preinstalled", self.engine_preinstalled)
             )
             msix_mock = bool(payload.get("msix_mock", self.msix_mock))
+            speech_preinstalled = bool(
+                payload.get("speech_preinstalled", self.speech_preinstalled)
+            )
+            speech_preinstalled = bool(
+                payload.get("speech_preinstalled", self.speech_preinstalled)
+            )
             open_home = bool(payload.get("open_home", True))
             restage = bool(payload.get("restage", False))
             controller_input = bool(payload.get("controller_input", True))
@@ -659,6 +984,7 @@ class Console:
                 controller_input = False
             self.log(
                 f"prepare: {flavor}, engine={'preinstalled' if preinstalled else ('msix-mock' if msix_mock else 'missing')}"
+                + (", speech preinstalled" if speech_preinstalled else ", speech missing")
                 + (", reset" if restage else "")
                 + (", real input on" if controller_input else ", real input off")
             )
@@ -669,6 +995,14 @@ class Console:
             if not preinstalled:
                 self._set_prepare_step("packaging engine")
                 self.ensure_engine()
+            if not speech_preinstalled:
+                self._set_prepare_step("packaging speech")
+                try:
+                    self.ensure_speech()
+                except RuntimeError as err:
+                    # No fixtures configured: the app falls back to its
+                    # builtin manifests (network) instead of failing prepare.
+                    self.log(f"speech payloads skipped: {err}")
 
             tag = normalize_tag(str(self.manifest.get("tag_name", "")))
             if not tag:
@@ -677,6 +1011,8 @@ class Console:
             if not source.is_file():
                 raise RuntimeError(f"{flavor} exe missing: {source}")
             label = "preinstalled" if preinstalled else ("mock" if msix_mock else "clean")
+            if speech_preinstalled:
+                label += "+speech"
             want = f"{flavor}:{label}"
             marker_path = INSTALLS / tag / ".qa-mode"
             old_marker = (
@@ -695,6 +1031,7 @@ class Console:
                     stamp,
                     reset_appdata=restage or old_mode != want,
                     msix_mock=msix_mock,
+                    speech_preinstalled=speech_preinstalled,
                 )
 
             self._set_prepare_step("launching")
@@ -774,6 +1111,20 @@ class Console:
                 self.engine_changelog = str(payload["engine_changelog"])
             if "msix_mock" in payload:
                 self.msix_mock = bool(payload["msix_mock"])
+            if "speech_preinstalled" in payload:
+                self.speech_preinstalled = bool(payload["speech_preinstalled"])
+            if "speech_runtime_version" in payload:
+                version = str(payload["speech_runtime_version"]).strip()
+                if not version:
+                    raise RuntimeError("speech runtime version must not be empty")
+                self.speech_runtime_version = version
+            if "speech_model_id" in payload:
+                model_id = str(payload["speech_model_id"]).strip()
+                if not model_id:
+                    raise RuntimeError("speech model id must not be empty")
+                self.speech_model_id = model_id
+            if "speech_model_label" in payload:
+                self.speech_model_label = str(payload["speech_model_label"])
             self.save_state()
         return self.api_state()
 
@@ -864,6 +1215,9 @@ class Console:
             env["SDSC_CEF_DLC_URL"] = self.engine["url"]
             env["SDSC_CEF_DLC_SHA256"] = self.engine["sha256"]
             env["SDSC_CEF_DLC_MANIFEST_URL"] = self.engine_manifest_url()
+        if self.speech and (self.speech.get("runtime") or self.speech.get("model")):
+            env["SDSC_SHERPA_RUNTIME_MANIFEST_URL"] = self.speech_runtime_manifest_url()
+            env["SDSC_SHERPA_MODEL_MANIFEST_URL"] = self.speech_model_manifest_url()
         if self.msix_mock:
             mock = cwd / "cef"
             if mock.is_dir():
@@ -956,13 +1310,27 @@ class Handler(BaseHTTPRequestHandler):
         if not path.is_file():
             self._json({"error": "not found"}, 404)
             return
+        ctype = (
+            "application/zip"
+            if path.suffix == ".zip"
+            else "application/octet-stream"
+        )
         self.send_response(200)
-        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(path.stat().st_size))
-        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
         self.end_headers()
         with path.open("rb") as handle:
             shutil.copyfileobj(handle, self.wfile, 1 << 20)
+
+    def _download_sherpa(self, name: str):
+        # Model files live directly under downloads/sherpa/ (no subdirs).
+        # The runtime tarball is served from /downloads/ like the engine zip.
+        cleaned = unquote(name)
+        if "/" in cleaned or "\\" in cleaned or cleaned.startswith("."):
+            self._json({"error": "not found"}, 404)
+            return
+        self._download(str(Path("sherpa") / cleaned))
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -973,12 +1341,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.console.api_state())
             elif path == "/engine-manifest":
                 self._json(self.console.engine_manifest())
+            elif path == "/sherpa-runtime-manifest":
+                self._json(self.console.speech_manifests()["runtime"])
+            elif path == "/sherpa-model-manifest":
+                self._json(self.console.speech_manifests()["model"])
             elif path == "/repos/LankyMoose/sdsc-utils/releases/latest":
                 manifest = dict(self.console.manifest)
                 manifest.setdefault("name", manifest.get("tag_name", ""))
                 manifest.setdefault("assets", [])
                 self.console.log(f"feed: {manifest.get('tag_name', '?')}")
                 self._json(manifest)
+            elif path.startswith("/downloads/sherpa/"):
+                self._download_sherpa(path[len("/downloads/sherpa/"):])
             elif path.startswith("/downloads/"):
                 self._download(unquote(path[len("/downloads/"):]))
             else:
@@ -1019,10 +1393,20 @@ PAGE = """<!doctype html>
           --ink:#e8eaf0; --muted:#8b93a7; --accent:#3d7dff; --ok:#38c172; --warn:#e0a030; --bad:#ff6b6b; }
   * { box-sizing: border-box; }
   body { margin:0; font:14px/1.45 system-ui, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
-  main { max-width: 780px; margin: 0 auto; padding: 30px 22px 60px; }
-  h1 { font-size: 22px; margin: 0 0 4px; }
+  .topbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 12px;
+            padding: 10px 22px; background: #10141c; border-bottom: 1px solid var(--line); }
+  .brand { font-size: 16px; font-weight: 650; white-space: nowrap; }
+  .brand span { color: var(--muted); font-weight: 400; }
+  .pill-status { margin-left: auto; font-size: 12px; padding: 4px 12px; border-radius: 999px;
+                 border: 1px solid var(--line); color: var(--muted); background: #0b1320; white-space: nowrap; }
+  .pill-status.running { color: var(--ok); border-color: var(--ok); }
+  .pill-status.working { color: var(--warn); border-color: var(--warn); }
+  .pill-status.fail { color: var(--bad); border-color: var(--bad); }
+  main.dash { max-width: 1180px; margin: 0 auto; padding: 20px 22px 60px;
+              display: grid; gap: 14px; grid-template-columns: 7fr 5fr; align-items: start; }
+  @media (max-width: 920px) { main.dash { grid-template-columns: 1fr; } }
+  .span-all { grid-column: 1 / -1; }
   h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; }
-  .sub { color: var(--muted); margin-bottom: 22px; }
   .card { background: var(--panel); border:1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .row + .row { margin-top: 10px; }
@@ -1045,56 +1429,93 @@ PAGE = """<!doctype html>
   summary { cursor:pointer; color: var(--muted); }
   pre { margin:0; max-height: 220px; overflow:auto; color: var(--muted); font-size:12px; }
   #info { white-space: pre-wrap; }
+  ul.dlc { list-style:none; margin:0 0 12px; padding:0; }
+  ul.dlc > li { border:1px solid var(--line); border-radius:12px; padding:12px 12px 2px;
+                 margin-bottom:10px; background:#121724; }
+  .dlc-head { display:flex; gap:10px; align-items:center; margin-bottom:10px; }
+  .dlc-head strong { font-size:15px; }
+  .pill { font-size:12px; color:var(--muted); background:#0b1320; border:1px solid var(--line);
+          border-radius:999px; padding:2px 10px; white-space:nowrap; }
+  .pre { margin-left:auto; }
+  label.grow { flex:1 1 220px; }
+  label.grow input { flex:1; }
+  textarea.compact { min-height:0; }
+  #envline { margin-bottom: 10px; }
+  ul.installs { list-style: none; margin: 0; padding: 0; }
+  ul.installs li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+                   border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
+                   margin-bottom: 8px; background: #121724; font-size: 13px; }
+  .tag { font-weight: 600; }
+  .badge { font-size: 11px; padding: 2px 9px; border-radius: 999px;
+           border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .badge.ok { color: var(--ok); border-color: var(--ok); }
+  .badge.warn { color: var(--warn); border-color: var(--warn); }
 </style>
 </head>
-<body><main>
-  <h1>SDSC Utils <span class="muted">app lab</span></h1>
-  <div class="sub" id="status">loading…</div>
-  <div class="row" style="margin:6px 0 10px 0;gap:8px;align-items:center">
-    <code id="session" style="font-size:13px;color:var(--fg);background:#0b1320;padding:4px 8px;border-radius:8px;border:1px solid #263041">session: —</code>
-    <span class="muted" id="session-dir" style="display:none"></span>
-  </div>
+<body>
+<header class="topbar">
+  <div class="brand">SDSC Utils <span>app lab</span></div>
+  <div class="pill-status" id="status">loading…</div>
+</header>
+<main class="dash">
+
+  <section class="card span-all">
+    <h2>DLC</h2>
+    <ul class="dlc">
+      <li>
+        <div class="dlc-head"><strong>Browser engine</strong><span class="pill" id="engine-status">…</span>
+          <label class="pre"><input id="engine" type="checkbox"> Preinstall in appdata</label></div>
+        <div class="row">
+          <label>Version <input id="engine-version" type="text" placeholder="1.0.0"></label>
+          <button onclick="publishEngine()">Publish update</button>
+          <button onclick="saveEngine()">Save</button>
+          <span class="muted" id="engine-note"></span>
+        </div>
+        <div class="row"><textarea id="engine-changelog" class="compact" rows="2" placeholder="Changelog (shown in the app Info popup)…"></textarea></div>
+        <div class="row"><label><input id="msix-mock" type="checkbox"> Mock MSIX package (store-managed)</label></div>
+      </li>
+      <li>
+        <div class="dlc-head"><strong>Speech dictation</strong><span class="pill" id="speech-status">…</span>
+          <label class="pre"><input id="speech-preinstalled" type="checkbox"> Preinstall in appdata</label></div>
+        <div class="row">
+          <label>Runtime version <input id="speech-runtime-version" type="text" placeholder="qa-1"></label>
+          <button onclick="publishSpeech()">Publish update</button>
+          <button onclick="saveSpeech()">Save</button>
+          <span class="muted" id="speech-note"></span>
+        </div>
+        <div class="row">
+          <label>Model <input id="speech-model-id" type="text" placeholder="qa-model"></label>
+          <label class="grow">Label <input id="speech-model-label" type="text" placeholder="QA loopback model (en-us)"></label>
+        </div>
+      </li>
+    </ul>
+    <div class="row hint">Loopback payloads only. Publish update bumps the served version so the next Home open offers Update. Speech builds from SDSC_SHERPA_QA_RUNTIME_DIR / SDSC_SHERPA_QA_MODEL_DIR; without them the app uses its builtin manifests.</div>
+  </section>
 
   <section class="card">
-    <h2>Version &amp; manifest</h2>
+    <h2>App &amp; launch</h2>
     <div class="row">
       <label>App version <input id="version" type="text" placeholder="v1.7.4"></label>
-      <label>Release URL <input id="html-url" type="text"></label>
+      <button onclick="saveManifest()">Save</button>
+      <span class="muted" id="manifest-note"></span>
     </div>
     <details>
-      <summary>Manifest JSON (tag, URL, notes, assets)</summary>
-      <div class="row"><textarea id="manifest"></textarea></div>
+      <summary>Release manifest</summary>
+      <div class="row"><label class="grow">Release URL <input id="html-url" type="text"></label></div>
+      <div class="row"><textarea id="manifest" class="compact" rows="6"></textarea></div>
+      <div class="row hint">The release URL must stay on https://github.com/ (app validator).</div>
     </details>
-    <div class="row"><button onclick="saveManifest()">Save manifest</button>
-      <span class="muted" id="manifest-note"></span></div>
-    <div class="row hint">The mock release feed serves this manifest. The release URL must stay on https://github.com/ for the app's validator.</div>
-  </section>
 
-  <section class="card">
-    <h2>Browser engine DLC</h2>
-    <div class="row">
-      <label>Engine version <input id="engine-version" type="text" placeholder="1.0.0"></label>
-      <button onclick="publishEngine()">Publish update</button>
-      <button onclick="saveEngine()">Save</button>
-      <span class="muted" id="engine-note"></span>
-    </div>
-    <div class="row"><textarea id="engine-changelog" placeholder="What's new in this engine build…"></textarea></div>
-    <div class="row"><label><input id="msix-mock" type="checkbox"> Mock MSIX engine package</label></div>
-    <div class="row hint">The app checks <b>/engine-manifest</b> when Home opens. <b>Publish update</b> bumps the patch version so the next Home open shows <b>Update ready</b>. The MSIX mock puts the staged <b>cef\\</b> folder in the optional-package resolver slot and marks it store-managed (Uninstall hidden).</div>
-  </section>
-
-  <section class="card">
-    <h2>Build &amp; install</h2>
+    <!-- per-DLC cards merged into the DLC list above; build controls join App & launch -->
     <div class="row">
       <label>Build <select id="flavor">
         <option value="debug">Debug</option>
         <option value="release">Release (qa-feed)</option>
       </select></label>
-      <label><input id="engine" type="checkbox"> Preinstall engine in APPDATA</label>
-      <label><input id="open-home" type="checkbox" checked> Open Home (debug)</label>
-      <label><input id="controller-input" type="checkbox" checked> Allow real input (pad/keyboard/mouse)</label>
-      <label><input id="automated" type="checkbox"> Automated (offscreen)</label>
-      <label><input id="restage" type="checkbox"> Rebuild install</label>
+      <label><input id="open-home" type="checkbox" checked> Open Home</label>
+      <label><input id="controller-input" type="checkbox" checked> Real input</label>
+      <label><input id="automated" type="checkbox"> Automated</label>
+      <label><input id="restage" type="checkbox"> Rebuild</label>
     </div>
     <div class="row">
       <button class="primary" id="go" onclick="prepare()">Build &amp; launch</button>
@@ -1103,15 +1524,16 @@ PAGE = """<!doctype html>
     </div>
     <div class="row error" id="error" style="display:none"></div>
     <div class="row muted" id="run">—</div>
-    <div class="row hint">Leave <b>Preinstall engine in APPDATA</b> unchecked to start with no CEF at all: only the exe is staged, and Home's apps → Browser → Install walks the DLC flow. Check it to test an already-installed engine. <b>Rebuild install</b> resets the private appdata, including a previously downloaded engine. Manual runs open on the primary monitor with focus. Check <b>Automated (offscreen)</b> for fully-hidden placement outside every monitor with no focus steal (Debug builds; the console refuses a release automated launch); uncheck <b>Allow real input</b> too so the physical controller, keyboard, and mouse cannot navigate or close it. Browser input tests use synthetic replay steps, never OS input injection.</div>
+    <div class="row hint">Clean launch stages only the exe: Home offers Install for each missing DLC. Automated runs the Debug build hidden with no real input.</div>
   </section>
 
   <section class="card">
-    <h2>Status</h2>
-    <div id="info" class="mono muted">—</div>
+    <h2>Installs</h2>
+    <div id="envline" class="mono muted">—</div>
+    <ul id="install-list" class="installs"></ul>
   </section>
 
-  <details><summary>Log</summary><pre id="log">—</pre></details>
+  <details class="card span-all"><summary>Log</summary><pre id="log">—</pre></details>
 </main>
 <script>
 let S = null;
@@ -1133,6 +1555,11 @@ function render(){
   if (S.last_offscreen_ok === true) status += ' · offscreen OK';
   else if (S.last_offscreen_ok === false) status += ' · OFFSCREEN FAIL';
   $('status').textContent = status;
+  let pill = 'pill-status';
+  if (S.preparing) pill += ' working';
+  else if (S.running) pill += ' running';
+  if (S.last_offscreen_ok === false) pill += ' fail';
+  $('status').className = pill;
   if (!initialized) {
     $('version').value = feed;
     $('html-url').value = (S.manifest && S.manifest.html_url) || '';
@@ -1141,6 +1568,10 @@ function render(){
     $('engine-version').value = S.engine_version || '1.0.0';
     $('engine-changelog').value = S.engine_changelog || '';
     $('msix-mock').checked = !!S.msix_mock;
+    $('speech-preinstalled').checked = !!S.speech_preinstalled;
+    $('speech-runtime-version').value = S.speech_runtime_version || 'qa-1';
+    $('speech-model-id').value = S.speech_model_id || 'qa-model';
+    $('speech-model-label').value = S.speech_model_label || '';
     $('controller-input').checked = S.last_controller_input !== false;
     $('automated').checked = !!S.last_automated;
     initialized = true;
@@ -1148,22 +1579,48 @@ function render(){
   $('go').disabled = !!S.preparing;
   $('go').textContent = S.preparing ? 'Working…' : 'Build & launch';
   $('relaunch').disabled = !!S.preparing || !S.last_flavor;
-  const sdir = S.running_session_data_dir || S.last_session_data_dir || '';
   $('run').textContent = S.running
     ? `running ${S.running_flavor} pid ${S.running_pid}${sid ? ` · session ${sid}` : ''}`
     : (S.last_flavor ? `last: ${S.last_flavor}${sid ? ` · session ${sid}` : ''}` : 'not launched yet');
-  $('session').textContent = sid ? `session: ${sid}` : 'session: —';
-  $('session-dir').textContent = sdir ? `data: ${sdir}` : '';
-  $('session-dir').style.display = sdir ? '' : 'none';
   const err = S.prepare_error || S.build_error || '';
   $('error').textContent = err ? `error: ${err}` : '';
   $('error').style.display = err ? '' : 'none';
-  const engine = S.engine ? `DLC ${Math.round(S.engine.bytes / 1048576)} MB` : 'DLC not built';
-  $('info').textContent =
-    `feed ${S.feed_url || ''}\\n` +
-    `app ${S.version} · engine ${S.engine_version || '?'} · build CEF ${S.cef ? 'found' : 'missing'} · ${engine}${S.msix_mock ? ' · MSIX mock' : ''}\\n` +
-    `installs: ${(S.installed || []).map((i) =>
-      i.tag + (i.engine_appdata ? ' (engine in appdata)' : (i.sidecar ? ' (msix mock)' : ' (engine missing)'))).join(', ') || '—'}`;
+  $('engine-status').textContent = S.engine ? `${Math.round(S.engine.bytes / 1048576)} MB built` : 'not built';
+  const rt = S.speech && S.speech.runtime;
+  const md = S.speech && S.speech.model;
+  $('speech-status').textContent = (rt || md)
+    ? `${rt ? Math.round(rt.bytes / 1048576) + ' MB runtime' : 'no runtime'} · ${md ? md.files.length + ' model files' : 'no model'}`
+    : 'not built';
+  $('envline').textContent =
+    `app ${S.version} · engine ${S.engine_version || '?'} · CEF ${S.cef ? 'found' : 'missing'}${S.msix_mock ? ' · MSIX mock' : ''}`;
+  const installs = $('install-list');
+  installs.innerHTML = '';
+  const staged = S.installed || [];
+  if (!staged.length) {
+    const li = document.createElement('li');
+    li.className = 'muted';
+    li.textContent = 'no installs staged';
+    installs.appendChild(li);
+  }
+  staged.forEach((i) => {
+    const li = document.createElement('li');
+    const tag = document.createElement('span');
+    tag.className = 'tag mono';
+    tag.textContent = i.tag;
+    li.appendChild(tag);
+    const engine = document.createElement('span');
+    engine.className = 'badge ' + (i.engine_appdata ? 'ok' : (i.sidecar ? 'warn' : ''));
+    engine.textContent = i.engine_appdata ? 'engine in appdata' : (i.sidecar ? 'msix mock' : 'engine missing');
+    li.appendChild(engine);
+    const sd = i.speech_appdata || {};
+    if (sd.runtime || sd.model) {
+      const sp = document.createElement('span');
+      sp.className = 'badge ok';
+      sp.textContent = 'speech' + (sd.runtime ? ' rt' : '') + (sd.model ? ' md' : '');
+      li.appendChild(sp);
+    }
+    installs.appendChild(li);
+  });
   $('log').textContent = (S.requests || []).map((r) => `${r.at}  ${r.line}`).join('\\n') || '—';
 }
 function manifestValue(){
@@ -1211,6 +1668,28 @@ async function publishEngine(){
   $('engine-note').textContent = 'published';
   await saveEngine();
 }
+function bumpTrailing(value, fallback){
+  const base = String(value || '').trim() || fallback;
+  const m = base.match(/^(.*?)(\\d+)$/);
+  return m ? m[1] + String(parseInt(m[2], 10) + 1) : base + '-2';
+}
+async function publishSpeech(){
+  $('speech-runtime-version').value = bumpTrailing($('speech-runtime-version').value, 'qa-1');
+  $('speech-note').textContent = 'published';
+  await saveSpeech();
+}
+async function saveSpeech(){
+  try {
+    await post('/api/config', {
+      speech_preinstalled: $('speech-preinstalled').checked,
+      speech_runtime_version: $('speech-runtime-version').value,
+      speech_model_id: $('speech-model-id').value,
+      speech_model_label: $('speech-model-label').value
+    });
+    $('speech-note').textContent = 'saved';
+    await getState();
+  } catch (e) { $('speech-note').textContent = String(e); }
+}
 async function prepare(){
   try {
     await post('/api/prepare', {
@@ -1223,7 +1702,11 @@ async function prepare(){
       open_home: $('open-home').checked,
       controller_input: $('controller-input').checked,
       automated: $('automated').checked,
-      restage: $('restage').checked
+      restage: $('restage').checked,
+      speech_preinstalled: $('speech-preinstalled').checked,
+      speech_runtime_version: $('speech-runtime-version').value,
+      speech_model_id: $('speech-model-id').value,
+      speech_model_label: $('speech-model-label').value
     });
     await getState();
   } catch (e) {

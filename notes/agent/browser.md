@@ -1,11 +1,11 @@
 # Browser — current contract
 
-**Status:** current · **Last verified:** 2026-12-10 (OSK context/hotwords, suggestions landed, sherpa DLC)
+**Status:** current · **Last verified:** 2026-12-10 (Dictation update check + badge, uncommitted)
 **When to read:** changing the Browser window, CEF engine, tabs/grid,
-bookmarks, URL editing, page cursor/input, security, the system OSK, or Browser
+bookmarks, URL editing, page cursor/input, security, system data input, or Browser
 packaging/DLC.
 **Owns:** `src/browser/`, `src/ui/browser/`, `src/app/browser/`,
-`src/ui/osk/`, `src/app/osk.rs`, `src/app/actions.rs`, `src/hosted/`
+`src/ui/data_input/`, `src/app/data_input.rs`, `src/app/actions.rs`, `src/hosted/`
 **Deep detail:** [browser-engine.md](../reference/browser-engine.md),
 [cef-api.md](../reference/cef-api.md)
 **Open work:** [browser-frame-shell-reveal.md](../work/browser-frame-shell-reveal.md),
@@ -45,7 +45,7 @@ packaging/DLC.
 | `src/ui/browser/state.rs`, `view.rs` | Panel state, standalone-window rendering, `BrowserMessage`. |
 | `src/app/browser/` | `BrowserAppState` and Browser-owned `impl App` methods split by responsibility: `mod.rs` (state/hosted/types), `replay.rs` (replay/trace/history), `grid.rs` (grid/tabs/bookmarks/URL), `input.rs` (pad/pointer/key/IME/text), `lifecycle.rs` (window/shell transitions), `install.rs` (engine install/status), `runtime.rs` (session/navigation/engine events). |
 | `src/app/shell.rs` | Shell-level raw-key dispatch (`on_shell_raw_key`) routes Home/Browser/Launcher key handling. |
-| `src/ui/osk/`, `src/app/osk.rs` | System OSK overlay and routing. |
+| `src/ui/data_input/`, `src/app/data_input.rs` | System data-input overlay and routing. |
 | `src/app/actions.rs`, `src/hosted/` | Semantic action bindings and the hosted-app contract. |
 
 The UI depends on the engine seam, not CEF types. Keep CEF callbacks thin
@@ -62,7 +62,7 @@ The Browser is conceptually a managed app. The contract is intentionally tiny:
   table and sends `ActionInvoked { id }`; the app never knows which button was
   pressed. Browser v0 actions: `back`, `forward`, `reload`.
 - `TextSessionState` — the app reports whether page text owns input; the OS
-  opens the system OSK. Framing/autofocus never opens it.
+  opens system data input. Framing/autofocus never opens it.
 - Lifecycle is OS-owned (launch/pause/resume/close).
 
 Do not grow this into a general UI toolkit until a second managed app needs it.
@@ -85,12 +85,12 @@ Do not grow this into a general UI toolkit until a second managed app needs it.
   is unbound on both surfaces and must not open the grid. Semantic action
   dispatch is generic (`app::actions::HostedApp`); Browser owns
   bindings/spec/enabled/invoke via `BrowserHostedActions` in `app/browser.rs`.
-- **Triangle** opens the URL editor through the system OSK (Browser URL host),
+- **Triangle** opens the URL editor through system data input (Browser URL host),
   separate from page text/IME. Long URLs ellipsize at
   the end; while editing, show the draft tail (leading ellipsis) so the caret is
   visible.
 - **Cross** clicks the docked page target (exact-element click, else point
-  click). Cross on a page text field requests the system OSK. In page mode,
+  click). Cross on a page text field requests system data input. In page mode,
   Cross is not a tab-strip or chrome action; in the tabs view it opens the
   focused card.
 - **Cursor:** left stick moves with velocity/friction; magnet docks on arrival;
@@ -180,35 +180,69 @@ and tabs card rects interpolate on the same draw-time clock as the FLIP.
 - **Reduced motion** snaps between page and grid; the normal path uses
   `GridTicker` display-rate redraws without a global timer.
 
-## System OSK
+## System data input
 
-The OSK is a **system input method**, not Browser UI. `src/ui/osk/` +
-`src/app/osk.rs` own a topmost, no-activate overlay. The Browser ships no OSK
-layout/gesture/mode code.
+Data input is a **system input method**, not Browser UI.
+`src/ui/data_input/` + `src/app/data_input.rs` own a topmost, no-activate
+overlay shared by two entry methods: controller keyboard and one-shot
+dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
 
-- One simple QWERTY layout: D-pad moves focus, Cross types the focused key;
-  Triangle backspace, Square symbols, Options enter, Circle close.
-- Cross on a page text field opens the Browser page text host; Triangle in the
-  URL well opens the Browser URL host. Page-load autofocus and programmatic
-  focus never open it.
+- `request_data_input(session, preset)`: `None` shows the ModeSelect chooser
+  (Keyboard first); `Some(Keyboard/Dictation)` skips it. Callers never carry
+  identity — the session trait (`DataInputSession`) is the only contract.
+- Keyboard: D-pad moves focus, Cross types the focused key; Triangle
+  backspace, Square symbols, Options enter. No Mic key: dictation is entered
+  only from the chooser (or a direct preset).
+- Dictation: one-shot, explicit candidate commit, Circle discards. A field
+  commit dismisses the session (never loops back to the chooser); pre-commit
+  Circle steps back to the chooser on field flows, dismisses on direct presets.
+  Overlay cards are compact and centered (Home-like) with method icons.
+- Home Apps exposes universal Keyboard/Dictation tiles with a clipboard
+  session: committed text is buffered, the pre-shell app (captured when Home
+  opened over it, usually a game) is restored to the foreground, and the text
+  is auto-pasted via Ctrl+V. If the restore fails the clipboard still carries
+  the text for a manual paste. No OS key injection beyond the paste chord.
+- Dictation installs from its own Home tile app menu (Triangle → Install /
+  Cancel / Uninstall / Update / Info), not from Home Settings: one Install
+  action runs two steps (engine runtime, then speech model) with step-labeled
+  progress. Home open re-checks both loopback-or-builtin manifests; a newer
+  runtime version or a different model id sets an update badge ("Update
+  ready") and offers Update, which reinstalls both steps as one action.
+  A ready Dictation tile launches the overlay; a missing one opens the menu.
+  The sherpa STT backend is feature-gated (`speech`, default-on): slim builds
+  keep install/manage UI, but recognition reports unavailability.
+- The keyboard card shows the committed buffer in a text field (caret,
+  placeholder when empty) above the suggestion strip and grid. Universal
+  sessions label the confirm key **Done** (copy + close + auto-paste with a
+  restorable clipboard fallback); field sessions keep **Enter**. A background
+  page losing focus closes field sessions only — universal sessions survive
+  (`page_blur` guard).
+- DLC transfer plumbing (throttled download, SHA-256 verify, zip/tar.bz2
+  extract, progress/error types) is shared in `src/dlc/`; engine
+  (`src/browser/engine_install.rs`) and speech (`src/speech/install.rs`) keep
+  only manifests, validation, versioned stores, and orchestration.
+- Cross on a page text field requests the page host via the chooser;
+  Triangle in the URL well requests the URL host the same way. Page-load
+  autofocus and programmatic focus never open it.
 - Real mouse/keyboard/IME/touch closes it; the key that closes it is handed to
   the focused host (Escape consumed). A mouse/pad/Home close cancels URL
   editing; keyboard/IME hand-off keeps it.
-- Input is pull-model: `OskSurface` polls `OskInputSlot` and runs `NavBank`; the
-  app only gets discrete move messages plus immediate taps. A resting pad does
-  not repaint the OSK.
-- OSK emits semantic output only and delegates to a consumer-provided
-  `OskSession` (`src/app/osk.rs`). OSK/shell have no consumer internals;
-  Browser and Launcher own their session impls and close/handoff policy.
-- Sessions carry an `OskContext` (field kind + STT hotwords) supplied at open.
-  The Browser URL host passes spoken-domain hotwords from session history;
-  page text stays plain. Hotwords bias on-device sherpa recognition only —
-  nothing leaves the machine.
+- Input is pull-model: `DataInputSurface` polls `DataInputSlot` and runs
+  `NavBank`; the app only gets discrete move messages plus immediate taps. A
+  resting pad does not repaint the overlay.
+- Data input emits semantic output only and delegates to a consumer-provided
+  `DataInputSession` (`src/app/data_input.rs`). Browser and Launcher own
+  their session impls and close/handoff policy.
+- Sessions carry a `DataInputContext` (field kind + STT hotwords) supplied at
+  open. The Browser URL host passes spoken-domain hotwords from session
+  history; page text stays plain. Hotwords bias on-device sherpa recognition
+  only — nothing leaves the machine.
 - Word-complete suggestions (`src/predict/`, ESDB lexicon + game-title
-  overlay) render above the grid in Keyboard mode; selection/commit rules
-  live in [navigation.md](navigation.md). No auto-insert, no trailing space.
-- Do not make OSK keys mouse-clickable. Do not add a mode setting or fork the
-  menu navigation thresholds.
+  overlay) render above the keyboard grid; selection/commit rules live in
+  [navigation.md](navigation.md). No auto-insert, no trailing space.
+- Do not make keys mouse-clickable. `osk.*` trace names and the
+  `osk-shot-*.png` / `osk.screenshot` / `osk.open` QA strings are wire-stable
+  for the existing scripts; new events use the `data_input.*` prefix.
 
 ### Page IME
 
@@ -222,9 +256,9 @@ layout/gesture/mode code.
   replacement range (`u32::MAX..u32::MAX`) meaning "current selection".
 - Composition underlines are a single full-text span; candidate-window polish
   is intentionally minimal. Text fields inside iframes are top-document only;
-  use the manual OSK toggle there.
+  use the manual data-input toggle there.
 - Deferred: clipboard history, alternate layouts, pretty key art, and native
-  OSK/touch-keyboard integration. (Word-complete OSK suggestions shipped;
+  data-input/touch-keyboard integration. (Word-complete suggestions shipped;
   next-word prediction remains future work.)
 
 ## Security
@@ -323,7 +357,7 @@ python scripts/qa_browser_actions.py     # Back/Forward/Reload
 python scripts/qa_browser_popup.py       # popup denial
 python scripts/qa_browser_flows.py       # search/click/back/URL/Circle
 python scripts/qa_browser_cursor.py      # D-pad flights, cursor clock
-python scripts/qa_osk_visual.py          # full-width OSK card + focus
+python scripts/qa_osk_visual.py          # full-width input card + focus
 ```
 
 All are offscreen/quiet with real input locked; inspect the PNGs they print.
@@ -340,7 +374,7 @@ cue for real closes, but the final reset's actual navigation to
   image handles.
 - Tabs view: newest-first, plus card first, no pagination, reserved scrollbar
   lane, focus-index carry-over, one cue per close, Circle persistence.
-- Page cursor/docking/D-pad/IME stays with the Browser; OSK stays a system
+- Page cursor/docking/D-pad/IME stays with the Browser; data input stays a system
   service.
 - Security: deny-by-default, cross-site interstitial, blocked URLs never
   restored, one shared filter engine.

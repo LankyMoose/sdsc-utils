@@ -36,6 +36,7 @@ pub const SWP_NOMOVE: u32 = 0x0002;
 pub const SWP_NOACTIVATE: u32 = 0x0010;
 pub const SWP_SHOWWINDOW: u32 = 0x0040;
 pub const VK_MENU: u8 = 0x12;
+pub const VK_CONTROL: u8 = 0x11;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
 /// Disable DWM open/close/minimize transitions for a window.
 pub const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;

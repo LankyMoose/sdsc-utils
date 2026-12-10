@@ -402,7 +402,7 @@ impl App {
         !self.shell_opening && !self.other_shell_visible(screen)
     }
 
-    /// Launcher manual-add modal owns keyboard/text input. Browser/OSK
+    /// Launcher manual-add modal owns keyboard/text input. Browser/data-input
     /// coordination must not peek at Launcher state directly.
     pub(crate) fn launcher_modal_owns_text_input(&self) -> bool {
         self.launcher_state.manual_add.is_some()
@@ -455,6 +455,9 @@ impl App {
                 self.browser.grid_nav.arm_resting(readings);
             }
             PadInputOwner::None => {}
+            // The overlay pull-model surface arms itself from `nav_epoch`
+            // (bumped on open/mode change/close); nothing to seed here.
+            PadInputOwner::DataInput => {}
         }
     }
 

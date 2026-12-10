@@ -723,9 +723,12 @@ impl App {
             ))
             .emit();
         if text_field {
-            // Cross on a page text field is the only OSK opener. The click
+            // Cross on a page text field is the only data-input opener. The click
             // above focuses the field; the system keyboard now owns the pad.
-            return self.request_osk_open(Box::new(crate::app::browser::BrowserPageOskSession));
+            return self.request_data_input(
+                Box::new(crate::app::browser::BrowserPageDataInputSession),
+                None,
+            );
         }
         Task::none()
     }
@@ -1252,12 +1255,15 @@ impl App {
                 if is_active && !editable {
                     // The page text session ended: close the system keyboard. A
                     // focus/autofocus event never opens it (Cross is the only
-                    // opener).
-                    if self.osk.state.open
+                    // opener). Universal (direct-preset) sessions have no page
+                    // host — a background page losing focus must not dismiss
+                    // them.
+                    if self.data_input.state.open
+                        && self.data_input.state.entry_preset.is_none()
                         && !self.browser.panel.url_editing
                         && !self.launcher_modal_owns_text_input()
                     {
-                        return self.close_osk("page_blur");
+                        return self.close_data_input("page_blur");
                     }
                     return Task::none();
                 }

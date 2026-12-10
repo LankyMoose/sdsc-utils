@@ -241,16 +241,16 @@ impl App {
                 if wait.captures_to_finish == 0 {
                     wait.needs_capture = false;
                 }
-                if action == "osk.screenshot" && self.osk.state.open {
-                    wait.needs_osk_ready = true;
+                if action == "osk.screenshot" && self.data_input.state.open {
+                    wait.needs_data_input_ready = true;
                 }
                 if action == "screenshot" {
                     wait.needs_current_frame = true;
                 }
             }
             "osk.dictation" => {
-                if self.osk.state.open {
-                    wait.needs_osk_ready = true;
+                if self.data_input.state.open {
+                    wait.needs_data_input_ready = true;
                 }
             }
             // The dock action needs the post-navigation A11y set to resolve.
@@ -261,8 +261,19 @@ impl App {
             "wait" => {
                 wait.needs_engine = true;
                 wait.needs_redraw = true;
-                if self.osk.state.open {
-                    wait.needs_osk_ready = true;
+                if self.data_input.state.open {
+                    wait.needs_data_input_ready = true;
+                }
+                // Optional hold-open floor (see `ReplayWait::not_before`).
+                if let Some(ms) = step
+                    .params
+                    .get("duration_ms")
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse::<u64>().ok()))
+                {
+                    let capped = ms.min(600_000);
+                    if capped > 0 {
+                        wait.not_before = Some(now + std::time::Duration::from_millis(capped));
+                    }
                 }
             }
             "key" => {
@@ -288,13 +299,13 @@ impl App {
                 if self.browser.panel.grid.is_grid() || button == "create" {
                     wait.needs_grid_idle = true;
                 }
-                if self.osk.state.open {
-                    wait.needs_osk_ready = true;
+                if self.data_input.state.open {
+                    wait.needs_data_input_ready = true;
                 }
             }
             "osk.open" => {
                 wait.needs_redraw = true;
-                wait.needs_osk_ready = true;
+                wait.needs_data_input_ready = true;
             }
             // OSK input uses the shared D-pad replay path; there is no
             // split-stick/trigger surface to synthesize.
@@ -316,11 +327,11 @@ impl App {
             }
             "pad.dir" => {
                 wait.needs_redraw = true;
-                if self.osk.state.open {
-                    // The key follows the same D-pad tick inside the pull
-                    // model; wait for the queued synthetic frames to drain.
-                    wait.needs_osk_ready = true;
-                    wait.needs_osk_idle = true;
+                if self.data_input.state.open {
+                    // Replay D-pad moves dispatch synchronously (see
+                    // `replay_data_input_dir`); wait for the overlay to exist
+                    // so the move has a live target.
+                    wait.needs_data_input_ready = true;
                 } else {
                     wait.needs_cursor_idle = true;
                     // A nudge ends with a DOM reseed around the landing point.
@@ -360,6 +371,10 @@ impl App {
     }
 
     pub(super) fn replay_wait_ready_for(&self, wait: &crate::app::browser::ReplayWait) -> bool {
+        // Duration floors hold the step even when every signal has landed.
+        if wait.not_before.is_some_and(|floor| Instant::now() < floor) {
+            return false;
+        }
         if wait.needs_browser_ready
             && !(self.browser_visible
                 && self.browser_window.is_some()
@@ -408,12 +423,11 @@ impl App {
         if wait.needs_title && self.browser.panel.title_generation <= wait.title_mark {
             return false;
         }
-        if wait.needs_osk_ready
-            && !(self.osk.state.open && self.osk.window.is_some() && !self.osk.pending_show)
+        if wait.needs_data_input_ready
+            && !(self.data_input.state.open
+                && self.data_input.window.is_some()
+                && !self.data_input.pending_show)
         {
-            return false;
-        }
-        if wait.needs_osk_idle && self.osk.slot.has_replay() {
             return false;
         }
         if wait.needs_cursor_idle && self.browser.panel.cursor.snapshot().fly_to.is_some() {
@@ -463,7 +477,6 @@ impl App {
     pub(crate) fn replay_wants_frame(&self) -> bool {
         self.replay_wait.as_ref().is_some_and(|wait| {
             (wait.needs_redraw && !wait.redraw_seen)
-                || (wait.needs_osk_idle && self.osk.slot.has_replay())
                 || (wait.needs_cursor_idle && self.browser.panel.cursor.snapshot().fly_to.is_some())
         })
     }
@@ -474,6 +487,16 @@ impl App {
         };
         if wait.id != id {
             return Task::none();
+        }
+        // Duration floors outlive the liveness backstop: re-arm for the
+        // remainder instead of advancing early.
+        if let Some(floor) = wait.not_before {
+            let remaining = floor.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                return Task::perform(crate::app::delay(remaining), move |_| {
+                    Message::ReplayWaitTimeout(id)
+                });
+            }
         }
         let needs_engine = wait.needs_engine;
         let needs_redraw = wait.needs_redraw;
@@ -768,12 +791,12 @@ impl App {
                 };
                 self.replay_pad_dir(action)
             }
-            // OSK input uses the shared D-pad replay path; there is no
+            // Data-input uses the shared D-pad replay path; there is no
             // split-stick/trigger surface to synthesize.
             #[cfg(debug_assertions)]
-            "osk.open" => self.request_osk_open(Box::new(BrowserPageOskSession)),
+            "osk.open" => self.request_data_input(Box::new(BrowserPageDataInputSession), None),
             #[cfg(debug_assertions)]
-            "osk.close" => self.close_osk("replay"),
+            "osk.close" => self.close_data_input("replay"),
             #[cfg(debug_assertions)]
             "osk.dictation" => {
                 let event = if let Some(candidates) = step.params.get("candidates") {
@@ -810,7 +833,7 @@ impl App {
                 } else {
                     return Task::none();
                 };
-                self.on_osk_speech(event)
+                self.on_data_input_speech(event)
             }
             "history.back" | "history.forward" => {
                 let target_url = step.params.get("url").and_then(serde_json::Value::as_str);
@@ -854,7 +877,7 @@ impl App {
                 } else {
                     "keyboard"
                 };
-                let close = self.close_osk(reason);
+                let close = self.close_data_input(reason);
                 if escape {
                     return close;
                 }
@@ -941,23 +964,24 @@ impl App {
             }
             #[cfg(debug_assertions)]
             "osk.screenshot" => {
-                // Same settle delay as the Browser shot. The OSK is a separate
+                // Same settle delay as the Browser shot. Data input is a separate
                 // window: capture it directly so transparent regions and both
-                // keyboard halves are visible to pixel QA.
+                // keyboard halves are visible to pixel QA. The action name is
+                // wire-stable for `qa_osk_visual.py`.
                 self.replay_capture_pending = self.replay_capture_pending.saturating_add(1);
                 let invalidate = self
-                    .osk
+                    .data_input
                     .window
                     .map(crate::ui::layout::invalidate_window)
                     .unwrap_or_else(Task::none);
                 invalidate.chain(Task::perform(
                     crate::app::delay(std::time::Duration::from_millis(250)),
-                    |()| Message::OskCapture,
+                    |()| Message::DataInputCapture,
                 ))
             }
             #[cfg(debug_assertions)]
             "ime.preedit" => {
-                let close = self.close_osk("ime");
+                let close = self.close_data_input("ime");
                 if let Some(text) = step.params.get("text").and_then(serde_json::Value::as_str)
                     && let Some(id) = self.browser_window
                 {
@@ -971,7 +995,7 @@ impl App {
             }
             #[cfg(debug_assertions)]
             "ime.commit" => {
-                let close = self.close_osk("ime");
+                let close = self.close_data_input("ime");
                 if let Some(text) = step.params.get("text").and_then(serde_json::Value::as_str)
                     && let Some(id) = self.browser_window
                 {
@@ -985,8 +1009,8 @@ impl App {
             }
             #[cfg(debug_assertions)]
             "mouse.move" => {
-                if self.osk.state.open {
-                    return self.close_osk("mouse");
+                if self.data_input.state.open {
+                    return self.close_data_input("mouse");
                 }
                 if let Some((x, y)) = replay_point(&step.params) {
                     self.inject_browser_move(x, y);
@@ -995,10 +1019,10 @@ impl App {
             }
             #[cfg(debug_assertions)]
             "mouse.click" => {
-                if self.osk.state.open {
+                if self.data_input.state.open {
                     // Real mouse input dismisses the controller-only OSK; the
                     // click does not need to reach the page.
-                    return self.close_osk("mouse");
+                    return self.close_data_input("mouse");
                 }
                 if let Some((x, y)) = replay_point(&step.params) {
                     let count = step
@@ -1015,8 +1039,8 @@ impl App {
             }
             #[cfg(debug_assertions)]
             "mouse.drag" => {
-                if self.osk.state.open {
-                    return self.close_osk("mouse");
+                if self.data_input.state.open {
+                    return self.close_data_input("mouse");
                 }
                 let x1 = step.params.get("x1").and_then(serde_json::Value::as_f64);
                 let y1 = step.params.get("y1").and_then(serde_json::Value::as_f64);
@@ -1029,8 +1053,8 @@ impl App {
             }
             #[cfg(debug_assertions)]
             "mouse.wheel" => {
-                if self.osk.state.open {
-                    return self.close_osk("mouse");
+                if self.data_input.state.open {
+                    return self.close_data_input("mouse");
                 }
                 if let Some((x, y)) = replay_point(&step.params) {
                     let dx = step

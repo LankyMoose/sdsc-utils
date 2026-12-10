@@ -192,12 +192,12 @@ pub(crate) fn history_hotwords(
     out
 }
 
-/// OSK text session for Browser page content.
-pub(crate) struct BrowserPageOskSession;
+/// Data-input text session for Browser page content.
+pub(crate) struct BrowserPageDataInputSession;
 
-impl crate::app::osk::OskSession for BrowserPageOskSession {
+impl crate::app::data_input::DataInputSession for BrowserPageDataInputSession {
     fn label(&self) -> &'static str {
-        crate::ui::osk::LABEL_BROWSER_PAGE
+        crate::ui::data_input::LABEL_BROWSER_PAGE
     }
 
     fn insert_text(&mut self, app: &mut super::App, text: &str) -> iced::Task<super::Message> {
@@ -220,12 +220,12 @@ impl crate::app::osk::OskSession for BrowserPageOskSession {
     }
 }
 
-/// OSK text session for the Browser URL well.
-pub(crate) struct BrowserUrlOskSession {
+/// Data-input text session for the Browser URL well.
+pub(crate) struct BrowserUrlDataInputSession {
     hotwords: Vec<String>,
 }
 
-impl BrowserUrlOskSession {
+impl BrowserUrlDataInputSession {
     pub(crate) fn with_history(session: &crate::browser::BrowserSession) -> Self {
         Self {
             hotwords: history_hotwords(session.nav_entries(), 20),
@@ -233,14 +233,14 @@ impl BrowserUrlOskSession {
     }
 }
 
-impl crate::app::osk::OskSession for BrowserUrlOskSession {
+impl crate::app::data_input::DataInputSession for BrowserUrlDataInputSession {
     fn label(&self) -> &'static str {
-        crate::ui::osk::LABEL_BROWSER_URL
+        crate::ui::data_input::LABEL_BROWSER_URL
     }
 
-    fn context(&self) -> crate::app::osk::OskContext {
-        crate::app::osk::OskContext {
-            kind: crate::app::osk::OskFieldKind::Url,
+    fn context(&self) -> crate::app::data_input::DataInputContext {
+        crate::app::data_input::DataInputContext {
+            kind: crate::app::data_input::DataInputKind::Url,
             hotwords: self.hotwords.clone(),
         }
     }
@@ -350,10 +350,8 @@ pub(crate) struct ReplayWait {
     /// Wait for a page title-change event (selection/scroll reports).
     pub needs_title: bool,
     pub title_mark: u64,
-    /// Wait for the system OSK window to exist.
-    pub needs_osk_ready: bool,
-    /// Wait for the pull-model OSK widget to consume queued replay frames.
-    pub needs_osk_idle: bool,
+    /// Wait for the system data-input window to exist.
+    pub needs_data_input_ready: bool,
     /// Wait for an in-flight D-pad nudge to land.
     pub needs_cursor_idle: bool,
     /// Wait for a browser grid FLIP transition to settle.
@@ -366,6 +364,10 @@ pub(crate) struct ReplayWait {
     /// Short debounce for steps that may start a navigation. A load start
     /// arrives as `ActivityChanged`; this keeps a click/Enter from racing it.
     pub engine_grace_until: Option<Instant>,
+    /// Earliest time the gate may close. `wait` steps take an optional
+    /// `duration_ms` floor so a QA harness can mutate the world (bump a
+    /// loopback feed) mid-plan with deterministic ordering.
+    pub not_before: Option<Instant>,
 }
 
 pub struct BrowserAppState {
@@ -753,9 +755,9 @@ mod runtime;
 
 #[cfg(feature = "cef-engine")]
 pub(crate) fn home_install_progress(
-    progress: crate::browser::engine_install::InstallProgress,
+    progress: crate::dlc::InstallProgress,
 ) -> crate::ui::home::EngineProgress {
-    use crate::browser::engine_install::InstallProgress as Engine;
+    use crate::dlc::InstallProgress as Engine;
     use crate::ui::home::{EnginePhase, EngineProgress};
     match progress {
         Engine::Starting => EngineProgress {
@@ -1427,11 +1429,11 @@ mod tests {
             title: None,
         }];
         // HistoryEntry round-trips through the session constructor path.
-        let session = BrowserUrlOskSession {
+        let session = BrowserUrlDataInputSession {
             hotwords: history_hotwords(&entries, 20),
         };
-        let context = crate::app::osk::OskSession::context(&session);
-        assert_eq!(context.kind, crate::app::osk::OskFieldKind::Url);
+        let context = crate::app::data_input::DataInputSession::context(&session);
+        assert_eq!(context.kind, crate::app::data_input::DataInputKind::Url);
         assert_eq!(context.hotwords, vec!["A DOT EXAMPLE DOT COM".to_string()]);
     }
 }

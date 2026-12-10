@@ -1,12 +1,12 @@
-//! Pull-model wrapper for the system OSK.
+//! Pull-model wrapper for the system data-input overlay.
 //!
-//! The keyboard layout is built by [`super::view`]; this widget owns the
-//! per-window analog poll. It reads the shared [`OskInputSlot`] at redraw
+//! The input card is built by [`super::view`]; this widget owns the
+//! per-window analog poll. It reads the shared [`DataInputSlot`] at redraw
 //! time, runs the shared [`NavDispatcher`], and publishes only discrete move
 //! messages. No app message is produced per pad sample.
 
-use super::{OskMessage, OskState, view};
-use crate::domain::pad::{NavAction, NavReading, OskInputSlot, dpad_only};
+use super::{DataInputMessage, DataInputState, view};
+use crate::domain::pad::{DataInputSlot, NavAction, NavReading, dpad_only};
 use iced::advanced::Shell;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
@@ -15,13 +15,13 @@ use iced::{Element, Event, Rectangle, Size, mouse};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Wrap the OSK view in the pull-model analog widget.
+/// Wrap the data-input view in the pull-model analog widget.
 pub fn surface<'a>(
-    state: &'a OskState,
-    slot: Arc<OskInputSlot>,
+    state: &'a DataInputState,
+    slot: Arc<DataInputSlot>,
     epoch: u64,
-) -> Element<'a, OskMessage> {
-    OskSurface {
+) -> Element<'a, DataInputMessage> {
+    DataInputSurface {
         content: view(state),
         slot,
         open: state.open,
@@ -30,9 +30,9 @@ pub fn surface<'a>(
     .into()
 }
 
-pub struct OskSurface<'a> {
-    content: Element<'a, OskMessage>,
-    slot: Arc<OskInputSlot>,
+pub struct DataInputSurface<'a> {
+    content: Element<'a, DataInputMessage>,
+    slot: Arc<DataInputSlot>,
     open: bool,
     epoch: u64,
 }
@@ -57,7 +57,7 @@ impl SurfaceState {
     }
 }
 
-impl Widget<OskMessage, iced::Theme, iced::Renderer> for OskSurface<'_> {
+impl Widget<DataInputMessage, iced::Theme, iced::Renderer> for DataInputSurface<'_> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<SurfaceState>()
     }
@@ -97,7 +97,7 @@ impl Widget<OskMessage, iced::Theme, iced::Renderer> for OskSurface<'_> {
         cursor: mouse::Cursor,
         renderer: &iced::Renderer,
         clipboard: &mut dyn iced::advanced::Clipboard,
-        shell: &mut Shell<'_, OskMessage>,
+        shell: &mut Shell<'_, DataInputMessage>,
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<SurfaceState>();
@@ -185,12 +185,12 @@ impl Widget<OskMessage, iced::Theme, iced::Renderer> for OskSurface<'_> {
     }
 }
 
-impl OskSurface<'_> {
+impl DataInputSurface<'_> {
     fn poll(
         &self,
         state: &mut SurfaceState,
         readings: &[NavReading],
-        shell: &mut Shell<'_, OskMessage>,
+        shell: &mut Shell<'_, DataInputMessage>,
     ) {
         if readings.is_empty() {
             return;
@@ -214,13 +214,13 @@ impl OskSurface<'_> {
             )
         {
             emitted = true;
-            shell.publish(OskMessage::Move {
+            shell.publish(DataInputMessage::Move {
                 pad,
                 direction: action,
             });
         }
         // Own the poll cadence while a D-pad direction is held; stop at rest
-        // so a static keyboard never repaints. The pad edge stream is
+        // so a static overlay never repaints. The pad edge stream is
         // change-gated, so this keeps repeat cadence alive without per-sample
         // app messages.
         if emitted
@@ -230,16 +230,11 @@ impl OskSurface<'_> {
         {
             crate::ui::pull::FrameDemand::next(Instant::now()).request(shell);
         }
-        if self.slot.has_replay() {
-            // Drain synthetic replay frames even when the next queued frame is
-            // neutral (press/release sequences are queued back-to-back).
-            crate::ui::pull::FrameDemand::Now.request(shell);
-        }
     }
 }
 
-impl<'a> From<OskSurface<'a>> for Element<'a, OskMessage> {
-    fn from(value: OskSurface<'a>) -> Self {
+impl<'a> From<DataInputSurface<'a>> for Element<'a, DataInputMessage> {
+    fn from(value: DataInputSurface<'a>) -> Self {
         Element::new(value)
     }
 }

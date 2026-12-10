@@ -30,91 +30,255 @@ impl App {
         let data = crate::persist::paths::data_dir();
         let runtimes = crate::speech::sherpa_paths::runtimes_dir(&data);
         let models = crate::speech::sherpa_paths::models_dir(&data);
-        self.home_state.speech_runtime_ready = crate::speech::sherpa_paths::read_pointer(
+        let rt_dir = crate::speech::sherpa_paths::read_pointer(
+            &data,
+            &crate::speech::sherpa_paths::current_runtime_file(&data),
+            &runtimes,
+        );
+        self.home_state.speech_runtime_ready = rt_dir
+            .as_ref()
+            .is_some_and(|dir| crate::speech::sherpa_paths::validate_runtime_dir(dir));
+        let model_dir = crate::speech::sherpa_paths::read_pointer(
+            &data,
+            &crate::speech::sherpa_paths::current_model_file(&data),
+            &models,
+        );
+        self.home_state.speech_model_ready = model_dir
+            .as_ref()
+            .and_then(|dir| crate::speech::sherpa_paths::find_model_files(dir))
+            .is_some();
+        // Update comparison against the last Home-open manifest check. A
+        // newer runtime version or a different model id offers Update on the
+        // Dictation tile; without a fetched manifest there is nothing newer.
+        let (runtime_stale, model_stale) = self.speech_update_available();
+        self.home_state.speech_runtime_stale = runtime_stale;
+        self.home_state.speech_model_stale = model_stale;
+        self.home_state.speech_update_ready =
+            self.home_state.speech_ready() && (runtime_stale || model_stale);
+        // Display metadata for the Dictation Info popup: installed versions
+        // when ready, else builtin values (no network).
+        self.home_state.speech_runtime_version = rt_dir
+            .as_ref()
+            .and_then(|dir| installed_runtime_version(dir))
+            .or_else(|| Some(builtin_runtime_manifest().version));
+        let builtin_model = builtin_model_manifest();
+        self.home_state.speech_model_label = Some(builtin_model.label.clone());
+        self.home_state.speech_model_size = builtin_model.files.iter().map(|f| f.size).sum();
+        self.home_state.speech_runtime_size = builtin_runtime_manifest().size;
+    }
+
+    /// Fetch both speech DLC manifests off the UI thread (Home open), the
+    /// same way the engine check feeds the Browser update badge. Builtins
+    /// resolve with no I/O; loopback/QA env URLs are fetched.
+    #[cfg(feature = "speech")]
+    pub(crate) fn check_speech_manifests(&mut self) -> Task<Message> {
+        self.speech_manifest_generation = self.speech_manifest_generation.wrapping_add(1);
+        let generation = self.speech_manifest_generation;
+        Task::perform(
+            async move {
+                crate::app::spawn_blocking(|| {
+                    (resolve_runtime_manifest(), resolve_model_manifest())
+                })
+                .await
+            },
+            move |result| match result {
+                Ok((runtime, model)) => Message::SpeechManifestsReady {
+                    generation,
+                    runtime,
+                    model,
+                },
+                Err(err) => {
+                    let err = err.to_string();
+                    Message::SpeechManifestsReady {
+                        generation,
+                        runtime: Err(err.clone()),
+                        model: Err(err),
+                    }
+                }
+            },
+        )
+    }
+
+    #[cfg(not(feature = "speech"))]
+    pub(crate) fn check_speech_manifests(&mut self) -> Task<Message> {
+        Task::none()
+    }
+
+    pub(crate) fn on_speech_manifests_ready(
+        &mut self,
+        generation: u64,
+        runtime: Result<crate::speech::install::RuntimeManifest, String>,
+        model: Result<crate::speech::install::SherpaModelManifest, String>,
+    ) -> Task<Message> {
+        if generation != self.speech_manifest_generation {
+            return Task::none();
+        }
+        match runtime {
+            Ok(manifest) => self.speech_runtime_manifest = Some(manifest),
+            Err(err) => crate::platform::app_log::warn(format!(
+                "speech: runtime manifest check failed: {err}"
+            )),
+        }
+        match model {
+            Ok(manifest) => self.speech_model_manifest = Some(manifest),
+            Err(err) => crate::platform::app_log::warn(format!(
+                "speech: model manifest check failed: {err}"
+            )),
+        }
+        self.sync_speech_status();
+        Task::none()
+    }
+
+    /// Installed-vs-remote comparison for the Dictation update badge.
+    /// Runtime versions compare dotted-numeric (shared with the engine
+    /// feed); models have no versions, so any id change is the update.
+    /// Unknown installed markers mean "no update", never a forced reinstall.
+    fn speech_update_available(&self) -> (bool, bool) {
+        let data = crate::persist::paths::data_dir();
+        let runtimes = crate::speech::sherpa_paths::runtimes_dir(&data);
+        let installed_runtime = crate::speech::sherpa_paths::read_pointer(
             &data,
             &crate::speech::sherpa_paths::current_runtime_file(&data),
             &runtimes,
         )
-        .is_some_and(|d| crate::speech::sherpa_paths::validate_runtime_dir(&d));
-        self.home_state.speech_model_ready = crate::speech::sherpa_paths::read_pointer(
+        .and_then(|dir| installed_runtime_version(&dir));
+        let runtime_stale = match (&self.speech_runtime_manifest, installed_runtime) {
+            (Some(remote), Some(current)) => {
+                crate::domain::version::version_is_newer(&remote.version, &current)
+            }
+            _ => false,
+        };
+        let models = crate::speech::sherpa_paths::models_dir(&data);
+        let installed_model = crate::speech::sherpa_paths::read_pointer(
             &data,
             &crate::speech::sherpa_paths::current_model_file(&data),
             &models,
         )
-        .and_then(|d| crate::speech::sherpa_paths::find_model_files(&d))
-        .is_some();
+        .and_then(|dir| installed_model_id(&dir));
+        let model_stale = match (&self.speech_model_manifest, installed_model) {
+            (Some(remote), Some(current)) => {
+                !remote.id.trim().is_empty() && remote.id.trim() != current
+            }
+            _ => false,
+        };
+        (runtime_stale, model_stale)
     }
 
-    pub(crate) fn start_speech_runtime_install(&mut self) -> Task<Message> {
-        self.start_speech_install(crate::ui::home::SpeechInstallKind::Runtime)
-    }
-
-    pub(crate) fn start_speech_model_install(&mut self) -> Task<Message> {
-        self.start_speech_install(crate::ui::home::SpeechInstallKind::Model)
-    }
-
-    fn start_speech_install(&mut self, kind: crate::ui::home::SpeechInstallKind) -> Task<Message> {
+    /// Install speech dictation as one two-step action: engine runtime first,
+    /// then the speech model ("download both, then install both" as a single
+    /// Install). Steps run back-to-back; consent covers both up front.
+    #[cfg(feature = "speech")]
+    pub(crate) fn start_speech_full_install(&mut self) -> Task<Message> {
         if self.home_state.speech_installing.is_some() {
             return Task::none();
         }
-        let (manifest_kind, needs_consent) = match kind {
-            crate::ui::home::SpeechInstallKind::Runtime => match speech_runtime_manifest() {
-                Ok((m, from_default)) => (SpeechManifest::Runtime(m), from_default),
-                Err(err) => {
-                    self.home_state.speech_install_error = Some(err.clone());
-                    self.home_state.speech_installing = None;
-                    crate::platform::app_log::warn(format!("speech install: {err}"));
-                    return Task::none();
-                }
-            },
-            crate::ui::home::SpeechInstallKind::Model => match speech_model_manifest() {
-                Ok((m, from_default)) => (SpeechManifest::Model(m), from_default),
-                Err(err) => {
-                    self.home_state.speech_install_error = Some(err.clone());
-                    self.home_state.speech_installing = None;
-                    crate::platform::app_log::warn(format!("speech install: {err}"));
-                    return Task::none();
-                }
-            },
+        let fail = |app: &mut App, err: String| {
+            app.home_state.speech_install_error = Some(err.clone());
+            app.home_state.speech_installing = None;
+            app.home_state.speech_full_install = false;
+            app.home_state.speech_update_install = false;
+            crate::platform::app_log::warn(format!("speech install: {err}"));
+            Task::none()
         };
-
-        if needs_consent && !self.home_state.speech_model_consent_armed {
-            let msg = match &manifest_kind {
-                SpeechManifest::Runtime(m) => {
-                    let mb = (m.size as f64 / (1024.0 * 1024.0)).round() as u64;
-                    format!(
-                        "Download sherpa speech engine v{} ({mb} MB, Apache-2.0/MIT, {}). Press Confirm again to install.",
-                        m.version, m.url
-                    )
-                }
-                SpeechManifest::Model(m) => {
-                    let total: u64 = m.files.iter().map(|f| f.size).sum();
-                    let mb = (total as f64 / (1024.0 * 1024.0)).round() as u64;
-                    format!(
-                        "Download {} ({mb} MB, {}, {}). {} files, SHA-256 verified. Press Confirm again to install.",
-                        m.id,
-                        if m.license.is_empty() {
-                            "license unknown"
-                        } else {
-                            &m.license
-                        },
-                        if m.source.is_empty() {
-                            "source unknown"
-                        } else {
-                            &m.source
-                        },
-                        m.files.len(),
-                    )
-                }
+        let (runtime, runtime_consent) =
+            match resolve_speech_manifest(crate::ui::home::SpeechInstallKind::Runtime) {
+                Ok(v) => v,
+                Err(err) => return fail(self, err),
             };
-            crate::platform::app_log::info(format!(
-                "speech: install needs confirmation kind={kind:?}"
-            ));
+        let (model, model_consent) =
+            match resolve_speech_manifest(crate::ui::home::SpeechInstallKind::Model) {
+                Ok(v) => v,
+                Err(err) => return fail(self, err),
+            };
+        if self.home_state.speech_ready() && !self.home_state.speech_update_ready {
+            return Task::none();
+        }
+        // Update mode: the stack reads ready, but a fetched manifest is
+        // newer, so both steps reinstall as one action.
+        let updating = self.home_state.speech_ready() && self.home_state.speech_update_ready;
+        if (runtime_consent || model_consent) && !self.home_state.speech_model_consent_armed {
+            let runtime_mb =
+                (speech_manifest_size(&runtime) as f64 / (1024.0 * 1024.0)).round() as u64;
+            let model_mb = (speech_manifest_size(&model) as f64 / (1024.0 * 1024.0)).round() as u64;
+            let msg = format!(
+                "Download speech engine (runtime {} ~{runtime_mb} MB) + model ({} ~{model_mb} MB, SHA-256 verified). Press Confirm again to install.",
+                speech_manifest_id(&runtime),
+                speech_manifest_id(&model),
+            );
+            crate::platform::app_log::info(
+                "speech: full install needs confirmation (runtime + model)",
+            );
             self.home_state.speech_install_error = Some(msg);
             self.home_state.speech_model_consent_armed = true;
             return Task::none();
         }
         self.home_state.speech_model_consent_armed = false;
+        self.home_state.speech_full_install = true;
+        self.home_state.speech_update_install = updating;
+        if !self.home_state.speech_runtime_ready || updating {
+            self.launch_speech_install(crate::ui::home::SpeechInstallKind::Runtime, runtime)
+        } else {
+            self.launch_speech_install(crate::ui::home::SpeechInstallKind::Model, model)
+        }
+    }
+
+    /// Slim builds carry no STT backend: installing a payload the build can
+    /// never run is refused up front, mirroring the engine fallback.
+    #[cfg(not(feature = "speech"))]
+    pub(crate) fn start_speech_full_install(&mut self) -> Task<Message> {
+        self.home_state.speech_install_error =
+            Some("This build has no speech dictation support".to_string());
+        Task::none()
+    }
+
+    /// Remove the speech stack: clear the current pointers first (a
+    /// still-loaded runtime DLL cannot block "removal"), then delete the
+    /// versioned directories best-effort. Leftovers are reaped by the next
+    /// install's versioned naming; pointers already read as not-installed.
+    pub(crate) fn start_speech_uninstall(&mut self) -> Task<Message> {
+        if self.home_state.speech_installing.is_some() {
+            return Task::none();
+        }
+        let data = crate::persist::paths::data_dir();
+        let runtimes = crate::speech::sherpa_paths::runtimes_dir(&data);
+        let models = crate::speech::sherpa_paths::models_dir(&data);
+        let rt_dir = crate::speech::sherpa_paths::read_pointer(
+            &data,
+            &crate::speech::sherpa_paths::current_runtime_file(&data),
+            &runtimes,
+        );
+        let model_dir = crate::speech::sherpa_paths::read_pointer(
+            &data,
+            &crate::speech::sherpa_paths::current_model_file(&data),
+            &models,
+        );
+        let _ = std::fs::remove_file(crate::speech::sherpa_paths::current_runtime_file(&data));
+        let _ = std::fs::remove_file(crate::speech::sherpa_paths::current_model_file(&data));
+        for dir in rt_dir.into_iter().chain(model_dir) {
+            if let Err(err) = std::fs::remove_dir_all(&dir) {
+                crate::platform::app_log::warn(format!(
+                    "speech uninstall: cannot remove {}: {err}",
+                    dir.display()
+                ));
+            }
+        }
+        self.home_state.speech_full_install = false;
+        self.home_state.speech_update_install = false;
+        crate::platform::app_log::info("speech: uninstalled runtime + model");
+        self.sync_speech_status();
+        Task::none()
+    }
+
+    fn launch_speech_install(
+        &mut self,
+        kind: crate::ui::home::SpeechInstallKind,
+        manifest_kind: SpeechManifest,
+    ) -> Task<Message> {
+        if self.home_state.speech_installing.is_some() {
+            return Task::none();
+        }
+        // Manifests resolve and consent gates in `start_speech_full_install`;
+        // the chained second step reuses the up-front consent.
 
         self.home_state.speech_install_error = None;
         self.home_state.speech_installing = Some(kind);
@@ -146,13 +310,13 @@ impl App {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.speech_install_cancel = std::sync::Arc::clone(&cancel);
         let limit = self.install_policy.handle();
-        let options = crate::speech::install::InstallOptions {
+        let options = crate::dlc::InstallOptions {
             download_limit_kbps: limit,
             cancel,
         };
 
         let (progress_tx, progress_rx) =
-            iced::futures::channel::mpsc::unbounded::<crate::speech::install::InstallProgress>();
+            iced::futures::channel::mpsc::unbounded::<crate::dlc::InstallProgress>();
         let progress_task =
             Task::stream(progress_rx).map(move |progress| Message::SpeechInstallProgress {
                 generation,
@@ -169,10 +333,10 @@ impl App {
                         match crate::speech::install::install_sherpa_runtime(&m, options, &mut sink)
                         {
                             Ok(path) => SpeechInstallOutcome::Installed { kind, path },
-                            Err(crate::speech::install::InstallError::Cancelled) => {
+                            Err(crate::dlc::InstallError::Cancelled) => {
                                 SpeechInstallOutcome::Cancelled { kind }
                             }
-                            Err(crate::speech::install::InstallError::Failed(err)) => {
+                            Err(crate::dlc::InstallError::Failed(err)) => {
                                 SpeechInstallOutcome::Failed { kind, error: err }
                             }
                         }
@@ -183,10 +347,10 @@ impl App {
                         };
                         match crate::speech::install::install_sherpa_model(&m, options, &mut sink) {
                             Ok(path) => SpeechInstallOutcome::Installed { kind, path },
-                            Err(crate::speech::install::InstallError::Cancelled) => {
+                            Err(crate::dlc::InstallError::Cancelled) => {
                                 SpeechInstallOutcome::Cancelled { kind }
                             }
-                            Err(crate::speech::install::InstallError::Failed(err)) => {
+                            Err(crate::dlc::InstallError::Failed(err)) => {
                                 SpeechInstallOutcome::Failed { kind, error: err }
                             }
                         }
@@ -222,7 +386,7 @@ impl App {
     pub(crate) fn on_speech_install_progress(
         &mut self,
         generation: u64,
-        progress: crate::speech::install::InstallProgress,
+        progress: crate::dlc::InstallProgress,
     ) -> Task<Message> {
         if generation != self.speech_install_generation
             || self.home_state.speech_installing.is_none()
@@ -255,8 +419,35 @@ impl App {
                     kind,
                     path.display()
                 ));
+                // Full flow, step 1 done: chain step 2 (consent was given up
+                // front for both steps). Update mode reinstalls both steps
+                // even though the stack reads ready.
+                if self.home_state.speech_full_install
+                    && (!self.home_state.speech_model_ready
+                        || self.home_state.speech_update_install)
+                {
+                    match resolve_speech_manifest(crate::ui::home::SpeechInstallKind::Model) {
+                        Ok((manifest, _)) => {
+                            return self.launch_speech_install(
+                                crate::ui::home::SpeechInstallKind::Model,
+                                manifest,
+                            );
+                        }
+                        Err(err) => {
+                            self.home_state.speech_full_install = false;
+                            self.home_state.speech_update_install = false;
+                            self.home_state.speech_install_error = Some(err.clone());
+                            crate::platform::app_log::warn(format!("speech install: {err}"));
+                            return Task::none();
+                        }
+                    }
+                }
+                self.home_state.speech_full_install = false;
+                self.home_state.speech_update_install = false;
             }
             SpeechInstallOutcome::Cancelled { .. } => {
+                self.home_state.speech_full_install = false;
+                self.home_state.speech_update_install = false;
                 self.home_state.speech_installing = None;
                 self.home_state.speech_install_error = None;
                 self.home_state.speech_install_progress =
@@ -265,6 +456,8 @@ impl App {
                 crate::platform::app_log::info("speech: install cancelled");
             }
             SpeechInstallOutcome::Failed { error, .. } => {
+                self.home_state.speech_full_install = false;
+                self.home_state.speech_update_install = false;
                 self.home_state.speech_installing = None;
                 self.home_state.speech_install_progress =
                     crate::ui::home::EngineProgress::default();
@@ -280,6 +473,93 @@ impl App {
 enum SpeechManifest {
     Runtime(crate::speech::install::RuntimeManifest),
     Model(crate::speech::install::SherpaModelManifest),
+}
+
+/// Resolve one install step's manifest (override-aware). The bool reports
+/// whether the default-manifest consent gate applies.
+fn resolve_speech_manifest(
+    kind: crate::ui::home::SpeechInstallKind,
+) -> Result<(SpeechManifest, bool), String> {
+    match kind {
+        crate::ui::home::SpeechInstallKind::Runtime => {
+            speech_runtime_manifest().map(|(m, consent)| (SpeechManifest::Runtime(m), consent))
+        }
+        crate::ui::home::SpeechInstallKind::Model => {
+            speech_model_manifest().map(|(m, consent)| (SpeechManifest::Model(m), consent))
+        }
+    }
+}
+
+/// Typed runtime-manifest fetch for the Home-open update check.
+#[cfg(feature = "speech")]
+fn resolve_runtime_manifest() -> Result<crate::speech::install::RuntimeManifest, String> {
+    match resolve_speech_manifest(crate::ui::home::SpeechInstallKind::Runtime)? {
+        (SpeechManifest::Runtime(manifest), _) => Ok(manifest),
+        _ => Err("runtime manifest resolved a model".to_string()),
+    }
+}
+
+/// Typed model-manifest fetch for the Home-open update check.
+#[cfg(feature = "speech")]
+fn resolve_model_manifest() -> Result<crate::speech::install::SherpaModelManifest, String> {
+    match resolve_speech_manifest(crate::ui::home::SpeechInstallKind::Model)? {
+        (SpeechManifest::Model(manifest), _) => Ok(manifest),
+        _ => Err("model manifest resolved a runtime".to_string()),
+    }
+}
+
+/// Installed runtime version: the install receipt first (`runtime.json`),
+/// then the versioned directory name (preinstall staging writes no
+/// receipt). A same-version reinstall can leave a `-<n>` collision suffix;
+/// that misparse offers at most one harmless update, and the update itself
+/// writes a receipt that ends it.
+fn installed_runtime_version(dir: &std::path::Path) -> Option<String> {
+    let from_receipt = std::fs::read_to_string(dir.join("runtime.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| value.get("version")?.as_str().map(str::to_string))
+        .filter(|version| !version.trim().is_empty());
+    from_receipt
+        .or_else(|| {
+            dir.file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix("runtime-"))
+                .map(str::to_string)
+        })
+        .filter(|version| !version.trim().is_empty())
+}
+
+/// Installed model id: the install receipt first (`model.json`), then the
+/// versioned directory name (preinstall staging writes no receipt).
+fn installed_model_id(dir: &std::path::Path) -> Option<String> {
+    let from_receipt = std::fs::read_to_string(dir.join("model.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| value.get("id")?.as_str().map(str::to_string))
+        .filter(|id| !id.trim().is_empty());
+    from_receipt.or_else(|| {
+        dir.file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string)
+    })
+}
+
+/// Display id for consent/progress copy ("v2.0.3" / model id).
+#[cfg(feature = "speech")]
+fn speech_manifest_id(manifest: &SpeechManifest) -> String {
+    match manifest {
+        SpeechManifest::Runtime(m) => format!("v{}", m.version),
+        SpeechManifest::Model(m) => m.id.clone(),
+    }
+}
+
+/// Total download size for consent/progress copy.
+#[cfg(feature = "speech")]
+fn speech_manifest_size(manifest: &SpeechManifest) -> u64 {
+    match manifest {
+        SpeechManifest::Runtime(m) => m.size,
+        SpeechManifest::Model(m) => m.files.iter().map(|f| f.size).sum(),
+    }
 }
 
 /// Built-in sherpa runtime: 2.0.3 Windows x64 shared-MT lib archive.
@@ -435,10 +715,8 @@ fn resolve_sha256(url: &str, env_name: &str) -> Result<String, String> {
         .collect())
 }
 
-fn map_speech_progress(
-    progress: crate::speech::install::InstallProgress,
-) -> crate::ui::home::EngineProgress {
-    use crate::speech::install::InstallProgress as P;
+fn map_speech_progress(progress: crate::dlc::InstallProgress) -> crate::ui::home::EngineProgress {
+    use crate::dlc::InstallProgress as P;
     use crate::ui::home::{EnginePhase, EngineProgress};
     match progress {
         P::Starting => EngineProgress {
@@ -476,5 +754,63 @@ fn map_speech_progress(
             bytes_total: None,
             rate_bps: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sdsc-speech-test-{}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            name
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    #[test]
+    fn runtime_version_prefers_receipt_then_dir_name() {
+        let root = scratch("runtime");
+        let dir = root.join("runtime-2.0.3");
+        std::fs::create_dir_all(&dir).unwrap();
+        // No receipt: versioned directory name.
+        assert_eq!(installed_runtime_version(&dir).as_deref(), Some("2.0.3"));
+        // Receipt wins over the directory name.
+        std::fs::write(dir.join("runtime.json"), r#"{"version": "9.9.9"}"#).unwrap();
+        assert_eq!(installed_runtime_version(&dir).as_deref(), Some("9.9.9"));
+        // Empty receipt version falls back to the directory name.
+        std::fs::write(dir.join("runtime.json"), r#"{"version": "  "}"#).unwrap();
+        assert_eq!(installed_runtime_version(&dir).as_deref(), Some("2.0.3"));
+        // Non-runtime directories never claim a version.
+        assert_eq!(installed_runtime_version(&root), None);
+    }
+
+    #[test]
+    fn model_id_prefers_receipt_then_dir_name() {
+        let root = scratch("model");
+        let dir = root.join("zipformer-en-06-26-left128");
+        std::fs::create_dir_all(&dir).unwrap();
+        // No receipt (preinstall staging): directory name.
+        assert_eq!(
+            installed_model_id(&dir).as_deref(),
+            Some("zipformer-en-06-26-left128")
+        );
+        // Receipt wins over the directory name.
+        std::fs::write(dir.join("model.json"), r#"{"id": "qa-model"}"#).unwrap();
+        assert_eq!(installed_model_id(&dir).as_deref(), Some("qa-model"));
+        // Empty receipt id falls back to the directory name.
+        std::fs::write(dir.join("model.json"), r#"{"id": ""}"#).unwrap();
+        assert_eq!(
+            installed_model_id(&dir).as_deref(),
+            Some("zipformer-en-06-26-left128")
+        );
     }
 }

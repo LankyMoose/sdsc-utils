@@ -102,7 +102,7 @@ pub fn prewarm(runtime_dir: PathBuf, model: SherpaModelFiles) {
         return;
     }
     std::thread::Builder::new()
-        .name("sdsc-osk-sherpa-prewarm".into())
+        .name("sdsc-stt-prewarm".into())
         .spawn(move || match create_recognizer(&runtime_dir, &model, &[]) {
             Ok((api, recognizer)) => {
                 crate::platform::app_log::info("speech: sherpa prewarm ready");
@@ -128,7 +128,7 @@ pub fn start_sherpa(
     let hotwords = hotwords.to_vec();
 
     let worker = std::thread::Builder::new()
-        .name("sdsc-osk-sherpa".into())
+        .name("sdsc-stt".into())
         .spawn(move || {
             if let Err(err) = run(event_tx.clone(), thread_stop, runtime_dir, model, hotwords) {
                 crate::platform::app_log::warn(format!("speech: sherpa worker error: {err}"));

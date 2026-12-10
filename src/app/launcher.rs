@@ -40,22 +40,22 @@ use iced::widget::operation;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// OSK text session for Launcher manual-add fields.
-pub(crate) struct LauncherManualOskSession {
+/// Data-input text session for Launcher manual-add fields.
+pub(crate) struct LauncherManualDataInputSession {
     field: launcher_view::ManualField,
 }
 
-impl LauncherManualOskSession {
+impl LauncherManualDataInputSession {
     pub(crate) fn new(field: launcher_view::ManualField) -> Self {
         Self { field }
     }
 }
 
-impl crate::app::osk::OskSession for LauncherManualOskSession {
+impl crate::app::data_input::DataInputSession for LauncherManualDataInputSession {
     fn label(&self) -> &'static str {
         match self.field {
-            launcher_view::ManualField::Title => crate::ui::osk::LABEL_LAUNCHER_MANUAL_TITLE,
-            launcher_view::ManualField::Args => crate::ui::osk::LABEL_LAUNCHER_MANUAL_ARGS,
+            launcher_view::ManualField::Title => crate::ui::data_input::LABEL_LAUNCHER_MANUAL_TITLE,
+            launcher_view::ManualField::Args => crate::ui::data_input::LABEL_LAUNCHER_MANUAL_ARGS,
         }
     }
 
@@ -583,11 +583,11 @@ impl App {
         // Cancel drains through the exit tween (form clears when it
         // settles); reduced motion clears instantly.
         self.launcher_state.dismiss_manual(Instant::now());
-        self.close_osk("manual_cancel")
+        self.close_data_input("manual_cancel")
     }
 
     /// Debug replay: open the Launcher and arm the manual-shortcut form so QA
-    /// can exercise the non-browser system-OSK proof host.
+    /// can exercise the non-browser system data-input proof host.
     #[cfg(debug_assertions)]
     pub(crate) fn replay_launcher_action(
         &mut self,
@@ -616,6 +616,28 @@ impl App {
             }
             "home.activate" => self.on_home_message(crate::ui::home::HomeMessage::Confirm),
             "home.settings" => self.on_home_message(crate::ui::home::HomeMessage::SettingsToggle),
+            // Debug-only install-manager QA: Triangle menu for the focused
+            // tile, then menu nav/confirm. Mirrors the pad path
+            // (`home_tap_message` + `apps_menu_confirm`) without OS input.
+            "home.action_menu" => {
+                let index = match self.home_state.selected_tile() {
+                    crate::ui::home::HomeTile::Browser => 0,
+                    crate::ui::home::HomeTile::Dictation => 1,
+                    _ => return Task::none(),
+                };
+                self.on_home_message(crate::ui::home::HomeMessage::AppsMenuOpen(index))
+            }
+            "home.menu_move" => {
+                let delta = step
+                    .params
+                    .get("delta")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0) as i32;
+                self.on_home_message(crate::ui::home::HomeMessage::AppsMenuMove(delta))
+            }
+            "home.menu_confirm" => {
+                self.on_home_message(crate::ui::home::HomeMessage::AppsMenuConfirm)
+            }
             "manual_add" => {
                 let open = if self.launcher_visible {
                     Task::none()
@@ -712,7 +734,7 @@ impl App {
     }
 
     /// Manual-shortcut form pad actions: Up/Down move Title/Arguments focus,
-    /// Cross opens the system OSK for that field, Circle cancels. Saving is
+    /// Cross opens system data input for that field, Circle cancels. Saving is
     /// R2/Enter (or the Save button), never Cross.
     pub(crate) fn on_manual_add_pad_action(&mut self, action: NavAction) -> Task<Message> {
         match action {
@@ -733,7 +755,10 @@ impl App {
                     self.apply_action_outcome(ActionOutcome::Accepted {
                         cue: NavCue::Action,
                     });
-                    self.request_osk_open(Box::new(LauncherManualOskSession::new(field)))
+                    self.request_data_input(
+                        Box::new(LauncherManualDataInputSession::new(field)),
+                        None,
+                    )
                 } else {
                     Task::none()
                 }
@@ -1352,7 +1377,12 @@ impl App {
         } else {
             self.last_edge_seq = None;
         }
-        let owner = self.shell_pad_owner();
+        let mut owner = self.shell_pad_owner();
+        // Universal overlay above the desktop: no shell screen is visible, but
+        // taps must still reach the overlay instead of being cleared.
+        if self.data_input.state.open && !self.home_visible {
+            owner = PadInputOwner::DataInput;
+        }
         crate::platform::trace::event(crate::platform::trace::Lane::Input, "pad.route")
             .field("owner", format!("{owner:?}"))
             .field("edge_seq", edge.seq)
@@ -1386,14 +1416,16 @@ impl App {
             self.home_face_latch_until = None;
         }
         // System keyboard owns the pad above the active app; PS/Home is still
-        // global. Analog movement is handled by the pull-model OSK surface;
+        // global. Analog movement is handled by the pull-model overlay surface;
         // only source-side taps (and the PS chord) cross the app boundary.
-        if self.osk.state.open {
+        if self.data_input.state.open {
             if self.ps_released(&readings) {
-                crate::controller::hid::diag::diag_info("ui-diag: PS dismisses screen over OSK");
-                return self.close_osk("home").chain(self.ps_screen_toggle());
+                crate::controller::hid::diag::diag_info(
+                    "ui-diag: PS dismisses screen over data input",
+                );
+                return self.close_data_input("home").chain(self.ps_screen_toggle());
             }
-            return self.on_osk_tap_actions(tap_actions);
+            return self.on_data_input_tap_actions(tap_actions);
         }
         if owner == PadInputOwner::Browser {
             let task = self.on_browser_pad(&readings, tap_actions);
@@ -2346,8 +2378,8 @@ impl App {
         (ms > 0).then_some(ms)
     }
 
-    /// Refresh the OSK predictor's game-word overlay from the catalog, most
-    /// recently played first. Called when the OSK opens so completions track
+    /// Refresh the data-input predictor's game-word overlay from the catalog, most
+    /// recently played first. Called when data input opens so completions track
     /// library scans, catalog edits, and launches without extra hooks.
     /// Purely local library titles; no telemetry.
     /// Installed + remembered game titles, most recently played first.
@@ -2390,7 +2422,7 @@ impl App {
             titles.iter().map(String::as_str),
             crate::predict::OVERLAY_WORD_LIMIT,
         );
-        self.osk.predictor.set_overlay(words);
+        self.data_input.predictor.set_overlay(words);
     }
 
     pub(crate) fn display_catalog(&self) -> Vec<crate::games::GameEntry> {
@@ -2808,7 +2840,7 @@ impl App {
         // Data is committed; the form stays mounted as display-only through
         // the exit tween and clears when it settles.
         self.launcher_state.dismiss_manual(Instant::now());
-        self.close_osk("manual_confirm")
+        self.close_data_input("manual_confirm")
     }
 
     pub(crate) fn apply_perf_throttle_immersive(&mut self, enabled: bool) -> Task<Message> {

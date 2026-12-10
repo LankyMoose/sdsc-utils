@@ -6,6 +6,7 @@ pub mod chrome;
 pub mod color;
 pub mod configure;
 pub mod cursor_hide;
+pub mod data_input;
 #[cfg(debug_assertions)]
 pub mod debug_bounds;
 pub mod face;
@@ -18,7 +19,6 @@ pub mod layout;
 pub mod link_icons;
 pub mod motion;
 pub mod mouse_shield;
-pub mod osk;
 pub mod percent_ring;
 pub mod popup;
 pub mod pull;

@@ -9,13 +9,13 @@
 mod actions;
 mod browser;
 mod configure;
+mod data_input;
 #[cfg(debug_assertions)]
 mod debug_shot;
 mod feedback;
 mod home;
 pub(crate) mod installs;
 mod launcher;
-mod osk;
 mod popup;
 mod shell;
 mod speech;
@@ -184,18 +184,20 @@ pub enum Message {
     /// Debug-only: 5s Browser frame-shot cadence + settled-dock capture.
     #[cfg(debug_assertions)]
     BrowserDebugShotTick,
-    /// System OSK overlay window opened.
-    OskOpened(window::Id),
-    /// System OSK overlay message (no interactive keys; reserved).
-    Osk(crate::ui::osk::OskMessage),
-    /// Speech recognition event for the OSK dictation session.
-    OskSpeech(crate::speech::SpeechEvent),
-    /// Debug-only: capture the OSK overlay after the settle delay.
+    /// System data-input overlay window opened.
+    DataInputOpened(window::Id),
+    /// System data-input overlay message (no interactive keys; reserved).
+    DataInput(crate::ui::data_input::DataInputMessage),
+    /// Speech recognition event for the dictation session.
+    DataInputSpeech(crate::speech::SpeechEvent),
+    /// Debug-only: capture the data-input overlay after the settle delay.
     #[cfg(debug_assertions)]
-    OskCapture,
-    /// Debug-only: OSK overlay window screenshot ready to persist.
+    DataInputCapture,
+    /// Debug-only: data-input overlay window screenshot ready to persist.
     #[cfg(debug_assertions)]
-    OskShot(iced::window::Screenshot),
+    DataInputShot(iced::window::Screenshot),
+    /// Buffered universal text is ready: restore the previous app and paste.
+    UniversalPaste,
     /// Debug-only: capture a named window after its settle delay.
     #[cfg(debug_assertions)]
     DebugShotCapture(DebugShotTarget, String),
@@ -217,15 +219,21 @@ pub enum Message {
     /// Live speech DLC install phase.
     SpeechInstallProgress {
         generation: u64,
-        progress: crate::speech::install::InstallProgress,
+        progress: crate::dlc::InstallProgress,
     },
     /// Cancel in-flight speech install.
     SpeechInstallCancel,
+    /// Background speech DLC manifest check finished (Home open).
+    SpeechManifestsReady {
+        generation: u64,
+        runtime: Result<crate::speech::install::RuntimeManifest, String>,
+        model: Result<crate::speech::install::SherpaModelManifest, String>,
+    },
     /// Live BrowserEngine install phase (download/verify/extract).
     #[cfg(feature = "cef-engine")]
     EngineInstallProgress {
         generation: u64,
-        progress: crate::browser::engine_install::InstallProgress,
+        progress: crate::dlc::InstallProgress,
     },
     /// Background DLC manifest check finished (Home open).
     #[cfg(feature = "cef-engine")]
@@ -429,12 +437,13 @@ impl Message {
             | Message::PlacePopup { .. }
             | Message::ConfigureOpened(_)
             | Message::BrowserHistoryTimeout
-            | Message::OskOpened(_)
-            | Message::Osk(_)
-            | Message::OskSpeech(_)
+            | Message::DataInputOpened(_)
+            | Message::DataInput(_)
+            | Message::DataInputSpeech(_)
             | Message::EngineInstallDone { .. }
             | Message::SpeechInstallDone { .. }
             | Message::SpeechInstallProgress { .. }
+            | Message::SpeechManifestsReady { .. }
             | Message::EngineInfoSize { .. }
             | Message::HomeProgressTick
             | Message::HomeControllerTick
@@ -470,7 +479,8 @@ impl Message {
             | Message::UpdateNotifyDone(_)
             | Message::ReplayStep
             | Message::Exit
-            | Message::PadInput(_) => None,
+            | Message::PadInput(_)
+            | Message::UniversalPaste => None,
             Message::ReplayFrame
             | Message::ReplayWaitTimeout(_)
             | Message::ReplayWaitGrace(_)
@@ -480,8 +490,8 @@ impl Message {
             | Message::AmbientPreviewOpened(_)
             | Message::AmbientPreviewTick
             | Message::BrowserDebugShotTick
-            | Message::OskCapture
-            | Message::OskShot(_)
+            | Message::DataInputCapture
+            | Message::DataInputShot(_)
             | Message::DebugShotCapture(..)
             | Message::DebugShot(..) => None,
             #[cfg(feature = "cef-engine")]
@@ -587,11 +597,12 @@ impl Message {
             | Message::LauncherIdleTick
             | Message::ShellCursorTick
             | Message::BrowserHistoryTimeout
-            | Message::OskOpened(_)
-            | Message::OskSpeech(_)
+            | Message::DataInputOpened(_)
+            | Message::DataInputSpeech(_)
             | Message::EngineInstallDone { .. }
             | Message::SpeechInstallDone { .. }
             | Message::SpeechInstallProgress { .. }
+            | Message::SpeechManifestsReady { .. }
             | Message::EngineInfoSize { .. }
             | Message::WindowSized(_, _)
             | Message::WindowShowNow(_)
@@ -610,8 +621,8 @@ impl Message {
             #[cfg(debug_assertions)]
             Message::AmbientPreviewOpened(_) | Message::AmbientPreviewTick => false,
             #[cfg(debug_assertions)]
-            Message::OskCapture
-            | Message::OskShot(_)
+            Message::DataInputCapture
+            | Message::DataInputShot(_)
             | Message::DebugShotCapture(..)
             | Message::DebugShot(..) => false,
             #[cfg(debug_assertions)]
@@ -626,7 +637,7 @@ impl Message {
             | Message::BrowserRawKey { .. }
             | Message::BrowserIme { .. }
             | Message::ShellCursorActivity(_)
-            | Message::Osk(_)
+            | Message::DataInput(_)
             | Message::PadInput(_) => true,
             Message::LauncherKey { .. } => true,
             Message::ManualFilePicked(_)
@@ -653,7 +664,8 @@ impl Message {
             | Message::SpectrumCommit(_)
             | Message::BootUpdateCheck
             | Message::UpdateCheckDone(_)
-            | Message::UpdateNotifyDone(_) => false,
+            | Message::UpdateNotifyDone(_)
+            | Message::UniversalPaste => false,
             Message::Exit => false,
         }
     }
@@ -677,6 +689,15 @@ pub(crate) enum PadInputOwner {
     Home,
     Browser,
     Launcher,
+    /// The data-input overlay above the desktop (universal flows): no shell
+    /// screen is visible, but taps must still reach the overlay.
+    DataInput,
+}
+
+/// Buffered universal commit waiting for focus restore + auto-paste.
+pub(crate) struct UniversalReturn {
+    hwnd: Option<isize>,
+    text: String,
 }
 
 pub struct App {
@@ -856,14 +877,20 @@ pub struct App {
     /// Top-level browser app: panel, engine worker, capability flag, and
     /// browser-only D-pad stepper. No longer owned by `LauncherState`.
     browser: browser::BrowserAppState,
-    /// System controller keyboard overlay (owned by the OS, never the Browser).
-    osk: osk::SystemOsk,
+    /// Top-level data-input overlay: keyboard and dictation (owned by the OS,
+    /// never the Browser).
+    data_input: data_input::SystemDataInput,
     /// Home-owned standalone install policy (download cap shared by every
     /// managed-app installer).
     install_policy: installs::AppInstallPolicy,
     /// Speech dictation DLC install state.
     speech_install_generation: u64,
     speech_install_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Latest fetched speech DLC manifests (Home-open check) for the
+    /// Dictation update comparison.
+    speech_manifest_generation: u64,
+    speech_runtime_manifest: Option<crate::speech::install::RuntimeManifest>,
+    speech_model_manifest: Option<crate::speech::install::SherpaModelManifest>,
     /// Managed-app Home: installed/active apps and transition effects.
     home_apps: home::HomeApps,
     /// Monitor covered by the Launcher window (stage size for the view).
@@ -943,6 +970,11 @@ pub struct App {
     replay_prime_done: bool,
     /// Surface receiving source-side tap actions.
     pad_input_owner: PadInputOwner,
+    /// Foreground window before the shell covered it (usually a game). A
+    /// universal commit restores + auto-pastes to exactly this window.
+    pre_shell_foreground: Option<isize>,
+    /// Buffered universal text awaiting focus restore + auto-paste.
+    universal_return: Option<UniversalReturn>,
     /// R2 rising-edge latch while the manual-shortcut form is open (R2 saves).
     manual_add_r2_latched: bool,
     /// When set, the next start cue may rumble this DualSense serial (pad-originated).
@@ -1218,7 +1250,7 @@ impl App {
         let install_limit = session.prefs.apps_download_limit_kbps;
         let replay = crate::platform::trace::replay::request()
             .and_then(crate::platform::trace::replay::plan);
-        let osk_slot = input_hub.osk_slot();
+        let data_input_slot = input_hub.data_input_slot();
         let mut app = Self {
             session,
             games,
@@ -1320,9 +1352,12 @@ impl App {
                 browser.dpad_stepper = NavStepper::with_profile(NavProfile::BROWSER_DPAD);
                 browser
             },
-            osk: osk::SystemOsk::new(osk_slot),
+            data_input: data_input::SystemDataInput::new(data_input_slot),
             install_policy: installs::AppInstallPolicy::new(install_limit),
             speech_install_generation: 0,
+            speech_manifest_generation: 0,
+            speech_runtime_manifest: None,
+            speech_model_manifest: None,
             speech_install_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             home_apps: home::HomeApps::new(),
             launcher_monitor_cover: None,
@@ -1358,6 +1393,8 @@ impl App {
             replay_finished: false,
             replay_prime_done: false,
             pad_input_owner: PadInputOwner::None,
+            pre_shell_foreground: None,
+            universal_return: None,
             manual_add_r2_latched: false,
             haptic_pad_serial: None,
             keyboard_cross_hold: CrossHold::default(),
@@ -1554,9 +1591,10 @@ impl App {
                 }
                 "home" => tasks.push(self.open_home()),
                 "browser" => tasks.push(self.open_browser_window()),
-                "osk" => tasks.push(
-                    self.request_osk_open(Box::new(crate::app::browser::BrowserPageOskSession)),
-                ),
+                "data_input" | "osk" => tasks.push(self.request_data_input(
+                    Box::new(crate::app::browser::BrowserPageDataInputSession),
+                    None,
+                )),
                 "launcher" => tasks.push(self.open_launcher()),
                 "launcher-edit" => {
                     tasks.push(self.open_launcher());
@@ -1585,7 +1623,7 @@ impl App {
         } else if Some(window) == self.launcher_window
             || Some(window) == self.home_window
             || Some(window) == self.browser_window
-            || Some(window) == self.osk.window
+            || Some(window) == self.data_input.window
         {
             String::new()
         } else {
@@ -1789,17 +1827,17 @@ impl App {
             && (pad_input_live
                 || self.home_visible
                 || self.browser_visible
-                || self.osk.state.open
+                || self.data_input.state.open
                 || (self.session.prefs.home_enabled && !self.session.controllers.is_empty()));
         self.hid_worker.set_input_hot(pad_listening);
-        self.input_hub.set_osk_listening(
-            self.osk.state.open && !crate::platform::debug_quiet::input_dropped(),
+        self.input_hub.set_data_input_listening(
+            self.data_input.state.open && !crate::platform::debug_quiet::input_dropped(),
         );
         self.input_hub.set_browser_listening(
             self.browser_visible
                 && !self.home_visible
                 && !self.launcher_visible
-                && !self.osk.state.open
+                && !self.data_input.state.open
                 && !crate::platform::debug_quiet::input_dropped(),
         );
         if pad_listening {
@@ -1841,7 +1879,7 @@ impl App {
                 }
             }
             subscriptions.push(iced::time::every(UI_TICK).map(|_| Message::LauncherFrame));
-        } else if self.launcher_visible && !self.home_visible && !self.osk.state.open {
+        } else if self.launcher_visible && !self.home_visible && !self.data_input.state.open {
             // No animation needs frames: keep the wall-clock idle/sleep state
             // moving at 2Hz instead of a 60Hz ambient tick.
             subscriptions.push(
@@ -1969,19 +2007,19 @@ impl App {
             .map(Message::Configure);
         }
 
-        if Some(window) == self.osk.window {
+        if Some(window) == self.data_input.window {
             // Warm window, closed keyboard: keep the view cheap. Rebuilding
             // the full layout on every app update was enough to jank the
-            // cursor after the first OSK open/close.
-            if !self.osk.state.open {
-                return crate::ui::osk::empty();
+            // cursor after the first data-input open/close.
+            if !self.data_input.state.open {
+                return crate::ui::data_input::empty();
             }
-            return crate::ui::osk::surface(
-                &self.osk.state,
-                Arc::clone(&self.osk.slot),
-                self.osk.nav_epoch,
+            return crate::ui::data_input::surface(
+                &self.data_input.state,
+                Arc::clone(&self.data_input.slot),
+                self.data_input.nav_epoch,
             )
-            .map(Message::Osk);
+            .map(Message::DataInput);
         }
 
         if Some(window) == self.browser_window {
@@ -2003,7 +2041,7 @@ impl App {
                 active: draws
                     && !self.home_visible
                     && !self.launcher_visible
-                    && !self.osk.state.open,
+                    && !self.data_input.state.open,
                 draws,
             };
             return crate::ui::browser::view::root_view(
@@ -2310,13 +2348,14 @@ impl App {
             }
             #[cfg(debug_assertions)]
             Message::BrowserDebugShotTick => self.shoot_browser_window(false),
-            Message::OskOpened(id) => self.on_osk_opened(id),
-            Message::Osk(message) => self.on_osk_message(message),
-            Message::OskSpeech(event) => self.on_osk_speech(event),
+            Message::DataInputOpened(id) => self.on_data_input_opened(id),
+            Message::DataInput(message) => self.on_data_input_message(message),
+            Message::DataInputSpeech(event) => self.on_data_input_speech(event),
             #[cfg(debug_assertions)]
-            Message::OskCapture => self.capture_osk_window(),
+            Message::DataInputCapture => self.capture_data_input_window(),
             #[cfg(debug_assertions)]
-            Message::OskShot(shot) => self.save_osk_shot(shot),
+            Message::DataInputShot(shot) => self.save_data_input_shot(shot),
+            Message::UniversalPaste => self.on_universal_paste(),
             #[cfg(debug_assertions)]
             Message::DebugShotCapture(target, label) => self.capture_debug_window(target, label),
             #[cfg(debug_assertions)]
@@ -2335,6 +2374,11 @@ impl App {
                 progress,
             } => self.on_speech_install_progress(generation, progress),
             Message::SpeechInstallCancel => self.cancel_speech_install(),
+            Message::SpeechManifestsReady {
+                generation,
+                runtime,
+                model,
+            } => self.on_speech_manifests_ready(generation, runtime, model),
             #[cfg(feature = "cef-engine")]
             Message::EngineInstallProgress {
                 generation,
@@ -2507,7 +2551,7 @@ impl App {
             }
             Message::ShellCursorActivity(id) => {
                 if !crate::platform::debug_quiet::input_dropped() {
-                    let close = self.close_osk("mouse");
+                    let close = self.close_data_input("mouse");
                     let on_shell = (Some(id) == self.launcher_window && self.launcher_visible)
                         || (Some(id) == self.browser_window && self.browser_visible)
                         || (Some(id) == self.home_window && self.home_visible);
@@ -2540,8 +2584,8 @@ impl App {
             } => {
                 if crate::platform::debug_quiet::input_dropped() {
                     Task::none()
-                } else if self.osk.state.open {
-                    let close = self.close_osk("keyboard");
+                } else if self.data_input.state.open {
+                    let close = self.close_data_input("keyboard");
                     if action == LauncherKeyAction::Cancel {
                         close
                     } else {
@@ -2554,8 +2598,8 @@ impl App {
             Message::BrowserRawKey { id, key } => {
                 if crate::platform::debug_quiet::input_dropped() {
                     Task::none()
-                } else if self.osk.state.open {
-                    self.on_osk_key(id, key)
+                } else if self.data_input.state.open {
+                    self.on_data_input_key(id, key)
                 } else {
                     self.on_shell_raw_key(id, key)
                 }
@@ -2564,7 +2608,7 @@ impl App {
                 if crate::platform::debug_quiet::input_dropped() {
                     Task::none()
                 } else {
-                    let close = self.close_osk("ime");
+                    let close = self.close_data_input("ime");
                     close.chain(self.on_browser_ime(id, event))
                 }
             }
@@ -2704,8 +2748,8 @@ impl App {
             } else {
                 sync
             }
-        } else if Some(id) == self.osk.window {
-            self.on_osk_window_closed(id)
+        } else if Some(id) == self.data_input.window {
+            self.on_data_input_window_closed(id)
         } else if Some(id) == self.toast_window {
             self.toast_window = None;
             // Recreate so iced keeps a warm compositor for popup/Settings.
@@ -3726,8 +3770,8 @@ impl App {
             WindowKind::Popup
         } else if Some(window) == self.configure_window {
             WindowKind::Settings
-        } else if Some(window) == self.osk.window {
-            WindowKind::Osk
+        } else if Some(window) == self.data_input.window {
+            WindowKind::DataInput
         } else if Some(window) == self.browser_window {
             WindowKind::Browser
         } else if Some(window) == self.home_window {
@@ -3767,7 +3811,7 @@ fn redraw_message_source(message: &Message) -> crate::platform::redraw_stats::Me
         Message::PollResult(_) => Source::PollResult,
         Message::LauncherArtEvent(_) => Source::LauncherArt,
         Message::BrowserEngine(_) => Source::BrowserEngine,
-        Message::Osk(_) => Source::Osk,
+        Message::DataInput(_) => Source::DataInput,
         Message::Browser(_) | Message::BrowserRawKey { .. } | Message::BrowserIme { .. } => {
             Source::Browser
         }
@@ -3805,12 +3849,12 @@ struct EdgeWakeState {
     digital: bool,
 }
 
-/// OSK-open edge filter: returns `(forward_to_ui, next_state)`.
+/// Data-input-open edge filter: returns `(forward_to_ui, next_state)`.
 ///
 /// Analog frames feed the slot only; the UI needs a wake on stick
 /// transitions, actions, non-sample snapshots, and D-pad/button changes.
 /// Held D-pad repeats are handled by the pull-model widget.
-fn osk_stream_wake(
+fn data_input_stream_wake(
     edge: &crate::domain::pad::InputEdge,
     state: EdgeWakeState,
 ) -> (bool, EdgeWakeState) {
@@ -3911,7 +3955,7 @@ fn pad_input_edge_stream(hub: &Arc<InputHub>) -> impl Stream<Item = Message> + S
         let (tx, mut rx) = iced::futures::channel::mpsc::channel(128);
         hub.bind(tx);
         let _guard = InputEdgeBindGuard { hub: hub.clone() };
-        let mut osk_state = EdgeWakeState::default();
+        let mut data_input_state = EdgeWakeState::default();
         let mut browser_state = EdgeWakeState::default();
         while let Some(first) = rx.next().await {
             // Conflate to the latest buffered edge: readings are absolute
@@ -3929,12 +3973,12 @@ fn pad_input_edge_stream(hub: &Arc<InputHub>) -> impl Stream<Item = Message> + S
                 actions.append(&mut edge.actions);
             }
             edge.actions = actions;
-            // OSK open: analog frames stay in the pull-model slot. Only
+            // Data-input open: analog frames stay in the pull-model slot. Only
             // forward a wake on rest<->active transitions and while PS is
             // held (global Home chord); actions always pass immediately.
-            if hub.osk_listening() {
-                let (wake, next) = osk_stream_wake(&edge, osk_state);
-                osk_state = next;
+            if hub.data_input_listening() {
+                let (wake, next) = data_input_stream_wake(&edge, data_input_state);
+                data_input_state = next;
                 if !wake {
                     continue;
                 }
@@ -4365,7 +4409,7 @@ mod tests {
     }
 
     #[test]
-    fn osk_stream_wakes_only_on_transitions_ps_and_actions() {
+    fn data_input_stream_wakes_only_on_transitions_ps_and_actions() {
         use crate::domain::gesture::GestureControl;
         use crate::domain::pad::{InputEdge, PadId, PadSample, SnapshotMeta, SnapshotReason};
         let meta = SnapshotMeta {
@@ -4386,7 +4430,7 @@ mod tests {
             )
         };
         let mut state = EdgeWakeState::default();
-        let (wake, next) = osk_stream_wake(&edge(PadSample::default(), Vec::new()), state);
+        let (wake, next) = data_input_stream_wake(&edge(PadSample::default(), Vec::new()), state);
         assert!(!wake, "resting neutral stays in the slot");
         assert!(!next.stick && !next.digital);
         let held = PadSample {
@@ -4394,22 +4438,22 @@ mod tests {
             stick_x: -0.95,
             ..Default::default()
         };
-        let (wake, next) = osk_stream_wake(&edge(held.clone(), Vec::new()), state);
+        let (wake, next) = data_input_stream_wake(&edge(held.clone(), Vec::new()), state);
         assert!(wake, "rest->active wake");
         state = next;
-        let (wake, next) = osk_stream_wake(&edge(held.clone(), Vec::new()), state);
+        let (wake, next) = data_input_stream_wake(&edge(held.clone(), Vec::new()), state);
         assert!(!wake, "held analog frames do not cross");
         assert!(next.stick);
-        let (wake, next) = osk_stream_wake(&edge(PadSample::default(), Vec::new()), state);
+        let (wake, next) = data_input_stream_wake(&edge(PadSample::default(), Vec::new()), state);
         assert!(wake, "release wake");
         assert!(!next.stick);
         let ps = PadSample {
             held: [GestureControl::Ps].into_iter().collect(),
             ..Default::default()
         };
-        let (wake, _) = osk_stream_wake(&edge(ps, Vec::new()), EdgeWakeState::default());
+        let (wake, _) = data_input_stream_wake(&edge(ps, Vec::new()), EdgeWakeState::default());
         assert!(wake, "PS stays global");
-        let (wake, _) = osk_stream_wake(
+        let (wake, _) = data_input_stream_wake(
             &edge(
                 PadSample::default(),
                 vec![crate::domain::pad::PadAction {
@@ -4425,10 +4469,10 @@ mod tests {
             dpad_up: true,
             ..Default::default()
         };
-        let (wake, next) = osk_stream_wake(&edge(dpad.clone(), Vec::new()), state);
+        let (wake, next) = data_input_stream_wake(&edge(dpad.clone(), Vec::new()), state);
         assert!(wake, "first D-pad press wakes the pull widget");
         assert!(next.digital);
-        let (wake, _) = osk_stream_wake(&edge(dpad, Vec::new()), next);
+        let (wake, _) = data_input_stream_wake(&edge(dpad, Vec::new()), next);
         assert!(!wake, "held D-pad repeats are widget-owned");
     }
 

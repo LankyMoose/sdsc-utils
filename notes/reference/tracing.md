@@ -1,6 +1,6 @@
 # Session tracing
 
-**Status:** living reference · **Last verified:** 2026-12-03 (`888f226`)
+**Status:** living reference · **Last verified:** 2026-12-10 (Home replay steps, speech install QA)
 **When to read:** adding trace instrumentation, reading `SDSC_TRACE` sessions,
 using `--trace-*`/replay, or debugging pad/action delivery.
 **Contract:** [testing.md](../agent/testing.md). This note is the detailed tool
@@ -153,7 +153,10 @@ there, and its windows are forced offscreen. It never terminates the live app.
 
 The replay driver supports browser `navigate`, `history.back`,
 `history.forward`, `history.open`, `history.pick`, and `history.cancel`, plus
-synthetic input steps for automation:
+synthetic input steps for automation. Any step with `"app": "browser"`
+(except `screen.*` and target-named screenshots) auto-opens the Browser
+surface first — Home flows must keep their steps (including `wait`) on the
+`launcher` app or the Browser covers Home mid-plan.
 
 - `text` — `{"text": "hello"}` presses/releases each character.
 - `key` — `{"key": "Enter", "modifiers": ["ctrl"]}` taps one named key.
@@ -170,10 +173,11 @@ synthetic input steps for automation:
 - `pad.tap` — `{"button": "cross"}` injects one source-side pad tap through
   the live owner (OSK first, then Browser/Launcher manual form). `create` /
   `share` is unbound on the Browser page (it must not open the tab grid).
-- `pad.dir` — `{"dir": "down"}` moves pad focus in a form/OSK (no tap), or
-  fires one complete Browser D-pad cursor nudge (press + release) when the
-  Browser owns the pad. While the system OSK is open it queues a synthetic
-  D-pad press/release for the pull-model keyboard.
+- `pad.dir` — `{"dir": "down"}` moves pad focus in a form/data-input overlay
+  (no tap), or fires one complete Browser D-pad cursor nudge (press + release)
+  when the Browser owns the pad. While data input is open it dispatches one
+  discrete move synchronously (same path as the pull-model surface, without
+  waiting on a headless redraw).
 - `grid.open` / `grid.close` — debug-only direct tabs-grid enter/exit.
   `grid.activate {"index": 0}` selects a frozen visual card, `grid.new_tab
   {"url": ...}` opens a tab and closes the grid (replay-only URL override;
@@ -184,12 +188,25 @@ synthetic input steps for automation:
 - `screen.ps` / `screen.home` — debug-only screen transitions: PS hide/resume
   and Circle-to-Home. Supported from Browser and Launcher replay steps; replay
   never auto-opens the Browser for these steps.
+- `home.move_x` / `home.menu_move` — `{"delta": 1}` moves the Home tile
+  highlight / apps-menu selection by a signed tile count (clamped at the row
+  edges). Tiles run Launcher → Browser → Keyboard → Dictation left to right,
+  so three `+1` moves from the default land on Dictation. The param is `delta`,
+  not `dir`: `dir` belongs to the unrelated `pad.dir` step and is silently
+  ignored here (focus never moves, the menu never opens).
+- `home.action_menu` — debug-only Triangle menu for the focused tile
+  (Browser/Dictation only; no-op elsewhere). `home.menu_confirm` confirms the
+  focused menu item; `home.activate` launches the focused tile and
+  `home.settings` toggles Home Settings.
 - `osk.open` / `osk.close` — debug-only direct system-OSK open/close for QA.
 - `osk.screenshot` — debug-only one-shot capture of the OSK overlay window to
   `<data>/shots/osk-shot-*.png`; the screenshot keeps window alpha so pixel QA
   can prove the full card and focused-key highlight are rendered.
 - `wait` — debug-only no-op settle step; invalidates the Browser so a
   just-committed navigation/URL edit presents before the next screenshot.
+  `{"duration_ms": 150000}` holds the plan open for at least that long
+  (capped at 10 minutes) so a harness can mutate the world mid-plan — e.g.
+  bump a loopback feed, then drive the update flow with later steps.
 - `screenshot` — debug-only one-shot capture to `<data>/shots` (no auto
   cadence); `scripts/qa_browser_visual.py` uses it as a pixel smoke test and
   `scripts/qa_browser_flows.py` maps one shot per behavioral step.
@@ -204,7 +221,7 @@ best-effort; the trace records both the mismatch and the final landing.
 Replay settle is event-driven: each step installs a gate on its own signals
 (engine load/history settled, a paint for the current document URL, a fresh
 accessibility tree for the current document, a title/selection report, one
-window redraw, the OSK pull-model queue drained, or a screenshot capture
+window redraw, an open data-input overlay window, or a screenshot capture
 written) and the next step is dispatched when the gate closes. The fixed 1.5s
 step delay is gone; `replay.settle_timeout` (1.5s) is only a liveness backstop
 and indicates a missing signal. Browser cursor QA additionally traces
@@ -238,6 +255,11 @@ focus movement, typing, symbols, Options enter, keyboard/mouse close).
 overlay window and asserts the full-width card plus the focused-key highlight.
 `python scripts/qa_launcher_osk.py` is the non-browser proof: Add shortcut
 Title/Arguments editing and the Options/Enter save path.
+`python scripts/qa_speech_install.py` is the Dictation DLC e2e: with
+`SDSC_SHERPA_QA_RUNTIME_DIR` / `SDSC_SHERPA_QA_MODEL_DIR` fixture dirs it
+serves the loopback speech manifests, replays Home → Dictation tile → Triangle
+menu → Confirm headlessly, and asserts both versioned steps land under the
+replay sandbox's `lib/sherpa/`.
 
 ## Adding instrumentation
 

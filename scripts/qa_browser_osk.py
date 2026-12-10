@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""System OSK behaviour test (no OS input).
+"""System data-input behaviour test (no OS input).
 
-One simple QWERTY layout: the first Cross on a page text field opens the
-system OSK, D-pad moves the single focus, Cross types the focused key,
-Triangle backspaces, Square switches symbols, Options enters, real mouse
-input dismisses it, and keyboard input closes + hands off the key.
+One ModeSelect chooser plus one QWERTY layout: the first Cross on a page
+text field opens the chooser, the second Cross activates the keyboard, D-pad
+moves the single focus, Cross types the focused key, Triangle backspaces,
+Square switches symbols, Options enters, real mouse input dismisses it, and
+keyboard input closes + hands off the key.
 
 The app runs with SDSC_DEBUG_INPUT=0 and is killed as soon as replay.done is
-observed. The OSK is a separate topmost no-activate overlay; Browser-owned
-OSK code no longer exists.
+observed. Data input is a separate topmost no-activate overlay; Browser-owned
+input code no longer exists.
 """
 
 from __future__ import annotations
@@ -89,7 +90,9 @@ def run(exe: Path, root: Path, page: Path, keep: bool) -> tuple[bool, str]:
     actions = [
         {"app": "browser", "action": "navigate", "params": {"url": page.as_uri()}},
         {"app": "browser", "action": "cursor.dock", "params": {"x": 100, "y": 70}},
-        # First Cross on the text field: focus + open the system OSK.
+        # First Cross on the text field opens the ModeSelect chooser; the
+        # second Cross activates the focused Keyboard method.
+        {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
         # Focus starts on Q; Cross types it.
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
@@ -179,7 +182,7 @@ def run(exe: Path, root: Path, page: Path, keep: bool) -> tuple[bool, str]:
                         rec = json.loads(line)
                     except Exception:
                         continue
-                    if rec.get("event") in ("title.changed", "nav.commit"):
+                    if rec.get("event") in ("title.changed", "browser.title_changed", "nav.commit"):
                         title = str(rec.get("title") or title)
         trace_dir = next(sandbox.glob("trace/session-*"), None) if sandbox else None
         platform = read_jsonl(trace_dir / "platform.jsonl") if trace_dir else []

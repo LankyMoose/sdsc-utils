@@ -54,6 +54,9 @@ def write_plan(session: Path) -> None:
         {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
         {"app": "browser", "action": "wait", "params": {}},
         {"app": "browser", "action": "wait", "params": {}},
+        # ModeSelect chooser: Cross activates the focused Keyboard method.
+        {"app": "browser", "action": "pad.tap", "params": {"button": "cross"}},
+        {"app": "browser", "action": "wait", "params": {}},
         {"app": "browser", "action": "osk.screenshot", "params": {}},
         {"app": "browser", "action": "wait", "params": {}},
         {"app": "browser", "action": "pad.tap", "params": {"button": "square"}},
@@ -218,6 +221,26 @@ def main() -> int:
 
         inspect(shots[0], "alpha")
         inspect(shots[1], "symbol")
+
+        # The keyboard shots must come through the ModeSelect chooser: the
+        # field Cross opens the chooser, the second Cross activates Keyboard.
+        trace_dirs = list(sandbox.glob("trace/session-*")) if sandbox else []
+        platform: list[dict] = []
+        if trace_dirs:
+            for line in (trace_dirs[0] / "platform.jsonl").read_text(
+                encoding="utf-8", errors="replace"
+            ).splitlines():
+                try:
+                    platform.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        selects = [
+            row for row in platform if row.get("event") == "data_input.mode.select"
+        ]
+        if not any(row.get("method") == "keyboard" for row in selects):
+            print("error: ModeSelect keyboard activation missing", file=sys.stderr)
+            return 1
+
         if not offscreen.report():
             return 1
         print("osk visual passed")

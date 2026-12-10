@@ -94,9 +94,8 @@ impl App {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.browser.engine_install_cancel = std::sync::Arc::clone(&cancel);
         let limit = self.install_policy.handle();
-        let (progress_tx, progress_rx) = iced::futures::channel::mpsc::unbounded::<
-            crate::browser::engine_install::InstallProgress,
-        >();
+        let (progress_tx, progress_rx) =
+            iced::futures::channel::mpsc::unbounded::<crate::dlc::InstallProgress>();
         let progress_task =
             Task::stream(progress_rx).map(move |progress| Message::EngineInstallProgress {
                 generation,
@@ -110,16 +109,14 @@ impl App {
                     };
                     match crate::browser::engine_install::install_with_progress(
                         &mut progress,
-                        crate::browser::engine_install::InstallOptions {
+                        crate::dlc::InstallOptions {
                             download_limit_kbps: limit,
                             cancel,
                         },
                     ) {
                         Ok(path) => EngineInstallOutcome::Installed(path),
-                        Err(crate::browser::engine_install::InstallError::Cancelled) => {
-                            EngineInstallOutcome::Cancelled
-                        }
-                        Err(crate::browser::engine_install::InstallError::Failed(err)) => {
+                        Err(crate::dlc::InstallError::Cancelled) => EngineInstallOutcome::Cancelled,
+                        Err(crate::dlc::InstallError::Failed(err)) => {
                             EngineInstallOutcome::Failed(err)
                         }
                     }
@@ -327,7 +324,7 @@ impl App {
         let update_ready = !managed
             && remote.as_ref().is_some_and(|remote| {
                 installed_version.as_deref().is_some_and(|current| {
-                    crate::browser::engine_install::version_is_newer(&remote.version, current)
+                    crate::domain::version::version_is_newer(&remote.version, current)
                 })
             });
         let changelog = if update_ready {
@@ -370,7 +367,7 @@ impl App {
     pub(crate) fn on_engine_install_progress(
         &mut self,
         generation: u64,
-        progress: crate::browser::engine_install::InstallProgress,
+        progress: crate::dlc::InstallProgress,
     ) -> Task<Message> {
         if generation != self.browser.engine_install_generation
             || !matches!(self.browser.engine_status, EngineStatus::Installing)
@@ -388,9 +385,9 @@ impl App {
     #[cfg(feature = "cef-engine")]
     pub(super) fn note_engine_rate(
         &mut self,
-        progress: &crate::browser::engine_install::InstallProgress,
+        progress: &crate::dlc::InstallProgress,
     ) -> Option<f64> {
-        use crate::browser::engine_install::InstallProgress as Engine;
+        use crate::dlc::InstallProgress as Engine;
         let done = match progress {
             Engine::Downloading { received, .. } => *received,
             Engine::Verifying { done, .. } | Engine::Extracting { done, .. } => *done,

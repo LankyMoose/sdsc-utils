@@ -88,7 +88,7 @@ pub fn synthetic_text(text: &str, modifiers: keyboard::Modifiers) -> Vec<RawKey>
     events
 }
 
-/// One named key tap (press+release) for replay/QA and the OSK.
+/// One named key tap (press+release) for replay/QA and data input.
 pub fn synthetic_named(name: &str, modifiers: keyboard::Modifiers) -> Option<[RawKey; 2]> {
     use keyboard::key::Named;
     let named = match name {

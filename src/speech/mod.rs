@@ -1,6 +1,6 @@
-//! OSK dictation speech service.
+//! Data-input dictation speech service.
 //!
-//! Speech is a product service consumed by the OSK, not an OS integration
+//! Speech is a product service consumed by dictation, not an OS integration
 //! primitive. Backends emit [`SpeechEvent`]s on a stream; the app maps them
 //! into iced messages without blocking the UI.
 //!
@@ -8,9 +8,12 @@
 //! `notes/work/onnx-pivot.md`). Debug builds support mock injection via
 //! `SDSC_MOCK_STT_*` env vars and replay `osk.dictation`.
 
+#[cfg(feature = "speech")]
 mod audio;
+#[cfg(feature = "speech")]
 mod backend_sherpa;
 pub mod install;
+#[cfg(feature = "speech")]
 mod sherpa_ffi;
 pub mod sherpa_paths;
 
@@ -86,6 +89,11 @@ pub fn start(hotwords: &[String]) -> (SpeechHandle, SpeechStream) {
 }
 
 fn start_real(hotwords: &[String]) -> (SpeechHandle, SpeechStream) {
+    start_real_backend(hotwords)
+}
+
+#[cfg(feature = "speech")]
+fn start_real_backend(hotwords: &[String]) -> (SpeechHandle, SpeechStream) {
     let runtime = match sherpa_paths::resolve_runtime_dir() {
         Ok(dir) => dir,
         Err(err) => {
@@ -112,6 +120,7 @@ fn start_real(hotwords: &[String]) -> (SpeechHandle, SpeechStream) {
 /// Preload the configured sherpa model in the background so the first
 /// dictation session finds a warm recognizer in the pool. No-op when
 /// nothing is configured.
+#[cfg(feature = "speech")]
 pub fn prewarm_current_model() {
     let runtime = match sherpa_paths::resolve_runtime_dir() {
         Ok(dir) => dir,
@@ -122,6 +131,16 @@ pub fn prewarm_current_model() {
         Err(_) => return,
     };
     backend_sherpa::prewarm(runtime, model);
+}
+
+/// Slim builds carry no STT backend; dictation install/manage still works,
+/// but recognition always reports unavailability (as when no DLC is set up).
+#[cfg(not(feature = "speech"))]
+pub fn prewarm_current_model() {}
+
+#[cfg(not(feature = "speech"))]
+fn start_real_backend(_hotwords: &[String]) -> (SpeechHandle, SpeechStream) {
+    start_unavailable("speech dictation is not included in this build")
 }
 
 #[cfg(debug_assertions)]

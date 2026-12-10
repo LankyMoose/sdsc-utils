@@ -3,7 +3,7 @@
 //! The replay `screenshot` step can name any shell/utility window
 //! (`target`), override its settle delay (`delay_ms`), and tag the file
 //! (`label`). Shots land in `<data>/shots/shot-<label>-<ms>.png`, the same
-//! directory the Browser and OSK QA shots use.
+//! directory the Browser and data-input QA shots use.
 //!
 //! Use `SDSC_DEBUG_SHELL_PROGRESS=0.5` to freeze the Home/Browser shell pose
 //! for a deterministic transition frame.
@@ -21,7 +21,7 @@ pub enum DebugShotTarget {
     Launcher,
     Popup,
     Settings,
-    Osk,
+    DataInput,
 }
 
 impl DebugShotTarget {
@@ -32,7 +32,7 @@ impl DebugShotTarget {
             "launcher" => Some(Self::Launcher),
             "popup" => Some(Self::Popup),
             "settings" | "configure" => Some(Self::Settings),
-            "osk" => Some(Self::Osk),
+            "osk" | "data_input" => Some(Self::DataInput),
             _ => None,
         }
     }
@@ -44,7 +44,7 @@ impl DebugShotTarget {
             Self::Launcher => "launcher",
             Self::Popup => "popup",
             Self::Settings => "settings",
-            Self::Osk => "osk",
+            Self::DataInput => "osk",
         }
     }
 }
@@ -58,7 +58,7 @@ impl App {
             DebugShotTarget::Launcher => self.launcher_window,
             DebugShotTarget::Popup => self.popup_window,
             DebugShotTarget::Settings => self.configure_window,
-            DebugShotTarget::Osk => self.osk.window,
+            DebugShotTarget::DataInput => self.data_input.window,
         }
     }
 
@@ -154,7 +154,14 @@ mod tests {
             DebugShotTarget::parse("configure"),
             Some(DebugShotTarget::Settings)
         );
-        assert_eq!(DebugShotTarget::parse("osk"), Some(DebugShotTarget::Osk));
+        assert_eq!(
+            DebugShotTarget::parse("osk"),
+            Some(DebugShotTarget::DataInput)
+        );
+        assert_eq!(
+            DebugShotTarget::parse("data_input"),
+            Some(DebugShotTarget::DataInput)
+        );
         assert_eq!(DebugShotTarget::parse("nope"), None);
     }
 }

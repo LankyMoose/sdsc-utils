@@ -20,7 +20,7 @@ the file/token index, then the owning contract.
 | Contract | Open when you touch… |
 |---|---|
 | [shell.md](agent/shell.md) | The shared shell HWND, Home, Launcher, PS/Circle screen behavior, focus recovery, backdrop, shell cursor, toast hosting, screen transitions. |
-| [browser.md](agent/browser.md) | Browser window, CEF engine, tabs/grid, bookmarks, URL editing, page cursor/input, security, system OSK, Browser DLC. |
+| [browser.md](agent/browser.md) | Browser window, CEF engine, tabs/grid, bookmarks, URL editing, page cursor/input, security, system data input, Browser DLC. |
 | [controller.md](agent/controller.md) | HID polling/sampling, battery/lightbar, USB+Bluetooth links, pad input transport, emulator, multi-controller seam. |
 | [navigation.md](agent/navigation.md) | Focus movement, no-wrap lists, menu/dropdown behavior, held-stick repeat, cue ownership. |
 | [rendering.md](agent/rendering.md) | Per-window clocks, animated widgets, cursor/scroll integration, shaders, theme, reduced motion, transparency/backend. |

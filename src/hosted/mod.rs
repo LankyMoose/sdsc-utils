@@ -29,7 +29,7 @@ pub struct Capabilities {
     pub native_surface: bool,
     /// App publishes semantic actions and receives `ActionInvoked`.
     pub semantic_actions: bool,
-    /// App can own a page text session fed by the system OSK.
+    /// App can own a page text session fed by system data input.
     pub text_session: bool,
 }
 
@@ -66,7 +66,7 @@ pub struct ActionSpec {
     pub enabled: bool,
 }
 
-/// Page text focus state. The OS opens the system OSK; the app only reports
+/// Page text focus state. The OS opens system data input; the app only reports
 /// whether a text session is active (framing/autofocus never opens it).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

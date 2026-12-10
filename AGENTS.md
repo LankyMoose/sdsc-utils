@@ -108,11 +108,14 @@ cargo build
 - GitHub CI runs only on merges to `main`/`master`, release tags (`v*`), or
   manual dispatch. Branches and PRs never trigger it; day-to-day verification
   is local via the pre-push hook (`scripts/ci.sh`).
-- `cef-engine` is the default feature. CEF needs CMake + Ninja on `PATH`; its
-  distribution downloads to `OUT_DIR` (~427 MB; `CEF_PATH` shares it).
-  `--no-default-features` is the UI-only iteration build. Locally, `sccache`
-  (`RUSTC_WRAPPER=sccache`) makes repeat builds much faster; batch
-  `Cargo.toml`/profile edits because each set invalidates fingerprints once.
+- `cef-engine` and `speech` are the default features. CEF needs CMake + Ninja
+  on `PATH`; its distribution downloads to `OUT_DIR` (~427 MB; `CEF_PATH`
+  shares it). The `speech` feature is the sherpa STT backend; without it the
+  Dictation tile reports that the build has no support (install/manage UI
+  stays, recognition degrades). `--no-default-features` is the UI-only
+  iteration build. Locally, `sccache` (`RUSTC_WRAPPER=sccache`) makes repeat
+  builds much faster; batch `Cargo.toml`/profile edits because each set
+  invalidates fingerprints once.
 
 ## Universal invariants
 
@@ -157,8 +160,9 @@ cargo build
 | `src/hosted/` | Hosted app contract v0: manifest, native surface, semantic actions, text session | `mod.rs` |
 | `src/ui/` | All iced views/styling: `theme.rs`, `popup/`, `configure/` (Settings; lightbar editor in `spectrum.rs`), `launcher/`, `browser/`, `home/`, `osk/`, `toast/`, `shader/`, `face/` (shared hints/rings), `pull.rs`, `motion.rs` | `theme.rs` |
 | `src/app_error.rs` | `AppError` + `AppResult` | `app_error.rs` |
-| `src/domain/` | Pure logic: navigation policy, pad mechanics, battery color/spectrum, protocol helpers | `navigation.rs`, `pad.rs` |
+| `src/domain/` | Pure logic: navigation policy, pad mechanics, battery color/spectrum, protocol helpers, DLC version compare | `navigation.rs`, `pad.rs`, `version.rs` |
 | `src/controller/` | HID polling/worker, DualSense protocol, known controllers, debug emulator | `hid/worker.rs` |
+| `src/dlc/` | Shared managed-app DLC plumbing: throttled download, verify, extract, progress/error types (`transfer.rs`, `extract.rs`); per-DLC manifests/validation stay in `src/browser/engine_install.rs` + `src/speech/install.rs` | `mod.rs` |
 | `src/session/` | Pure device session (no windows/HWND): presence, notify, analytics, Launcher-open policy, `SessionEffect`s | `mod.rs` |
 | `src/persist/` | `prefs.json`, `controllers.json`, `analytics.json`, `steam_library.json`, paths | `mod.rs` |
 | `src/games/` | Steam library scan, launch, process matching | `mod.rs` |

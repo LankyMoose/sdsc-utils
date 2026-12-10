@@ -197,9 +197,16 @@ fn home_tap_message(
             if !state.settings_open
                 && !modal
                 && state.focus == home_view::HomeFocus::Apps
-                && matches!(state.selected_tile(), home_view::HomeTile::Browser) =>
+                && matches!(
+                    state.selected_tile(),
+                    home_view::HomeTile::Browser | home_view::HomeTile::Dictation
+                ) =>
         {
-            Some(home_view::HomeMessage::AppsMenuOpen(0))
+            let index = match state.selected_tile() {
+                home_view::HomeTile::Dictation => 1,
+                _ => 0,
+            };
+            Some(home_view::HomeMessage::AppsMenuOpen(index))
         }
         PadButton::Create
         | PadButton::Square
@@ -287,7 +294,9 @@ impl App {
                 .field("screen", "browser")
                 .field("source", source)
                 .emit();
-                let task = self.close_osk("ps").chain(self.close_browser_window());
+                let task = self
+                    .close_data_input("ps")
+                    .chain(self.close_browser_window());
                 self.ps_resume = Some(ShellScreen::Browser);
                 self.ps_resume_pending = false;
                 self.consume_ps_release();
@@ -302,7 +311,7 @@ impl App {
                 .field("screen", "launcher")
                 .field("source", source)
                 .emit();
-                let task = self.close_osk("ps").chain(self.close_launcher());
+                let task = self.close_data_input("ps").chain(self.close_launcher());
                 self.ps_resume = Some(ShellScreen::Launcher);
                 self.ps_resume_pending = false;
                 crate::controller::hid::diag::diag_info("ui-diag: PS dismiss screen=Launcher");
@@ -408,15 +417,17 @@ impl App {
         // taking over, so the native cursor stays hidden across the swap.
         self.shell_opening = true;
         let close = if self.browser_visible {
-            let close_osk = self.close_osk("circle_home");
+            let close_data_input = self.close_data_input("circle_home");
             self.browser.panel.cancel_url_edit();
             // Circle from the tabs view selects the focused card for the next
             // open, even when the user never entered it.
             let persist = self.persist_grid_selection();
-            close_osk.chain(persist).chain(self.close_browser_window())
+            close_data_input
+                .chain(persist)
+                .chain(self.close_browser_window())
         } else if self.launcher_visible {
-            let close_osk = self.close_osk("circle_home");
-            close_osk.chain(self.retire_launcher_for_home())
+            let close_data_input = self.close_data_input("circle_home");
+            close_data_input.chain(self.retire_launcher_for_home())
         } else {
             Task::none()
         };
@@ -468,6 +479,13 @@ impl App {
     }
 
     fn open_home_inner(&mut self, reset: bool) -> Task<Message> {
+        // Remember who owned the foreground before the shell covered them: a
+        // later universal commit restores + auto-pastes to exactly this window
+        // (usually the game). Only when nothing is visible — a swap keeps the
+        // earlier capture.
+        if !self.home_visible && !self.browser_visible && !self.launcher_visible {
+            self.pre_shell_foreground = crate::platform::focus::foreground_window();
+        }
         self.clear_ps_resume();
         if self.home_closing() {
             return Task::none();
@@ -485,7 +503,7 @@ impl App {
             width: 1920.0,
             height: 1080.0,
         });
-        let close_osk = self.close_osk("home");
+        let close_data_input = self.close_data_input("home");
         // Home suspends the Browser; never leave a URL edit armed underneath.
         self.browser.panel.cancel_url_edit();
         // The backdrop always covers the monitor; the card scales/centers
@@ -523,7 +541,8 @@ impl App {
         crate::controller::hid::diag::diag_info("ui-diag: home open");
         self.activate_shell_mode(ShellScreen::Home, cover)
             .chain(self.check_engine_manifest())
-            .chain(close_osk)
+            .chain(self.check_speech_manifests())
+            .chain(close_data_input)
     }
 
     /// Begin hiding/switching Home. The shared shell window stays alive through
@@ -818,28 +837,48 @@ impl App {
         let Some(index) = self.home_state.apps_menu else {
             return Task::none();
         };
+        let dictation = matches!(
+            home_view::APPS.get(index),
+            Some(home_view::ManagedApp::Dictation)
+        );
         match action {
             home_view::AppAction::Install | home_view::AppAction::Update => {
                 self.home_state.close_apps_menu();
-                self.start_engine_install()
+                if dictation {
+                    self.start_speech_full_install()
+                } else {
+                    self.start_engine_install()
+                }
             }
             home_view::AppAction::Cancel => {
                 self.home_state.close_apps_menu();
-                self.cancel_engine_install()
+                if dictation {
+                    self.cancel_speech_install()
+                } else {
+                    self.cancel_engine_install()
+                }
             }
             home_view::AppAction::Uninstall => {
                 self.home_state.close_apps_menu();
-                self.start_engine_uninstall()
+                if dictation {
+                    self.start_speech_uninstall()
+                } else {
+                    self.start_engine_uninstall()
+                }
             }
             home_view::AppAction::Info => {
                 self.home_state.show_app_info(index);
-                #[cfg(feature = "cef-engine")]
-                {
-                    self.load_engine_info_sizes()
-                }
-                #[cfg(not(feature = "cef-engine"))]
-                {
+                if dictation {
                     Task::none()
+                } else {
+                    #[cfg(feature = "cef-engine")]
+                    {
+                        self.load_engine_info_sizes()
+                    }
+                    #[cfg(not(feature = "cef-engine"))]
+                    {
+                        Task::none()
+                    }
                 }
             }
         }
@@ -926,26 +965,6 @@ impl App {
                 let task = self.apply_ui_haptics_strength(strength);
                 self.sync_home_settings();
                 task
-            }
-            home_view::SETTINGS_SPEECH_ENGINE => {
-                self.play_home_settings_cue(row, UiSoundKind::Action);
-                if self.home_state.speech_installing
-                    == Some(crate::ui::home::SpeechInstallKind::Runtime)
-                {
-                    self.cancel_speech_install()
-                } else {
-                    self.start_speech_runtime_install()
-                }
-            }
-            home_view::SETTINGS_SPEECH_MODEL => {
-                self.play_home_settings_cue(row, UiSoundKind::Action);
-                if self.home_state.speech_installing
-                    == Some(crate::ui::home::SpeechInstallKind::Model)
-                {
-                    self.cancel_speech_install()
-                } else {
-                    self.start_speech_model_install()
-                }
             }
             _ => Task::none(),
         }
@@ -1068,6 +1087,48 @@ impl App {
                 self.shell_opening = true;
                 self.browser.start_in_grid = true;
                 Task::batch([self.close_home(), self.open_browser_window()])
+            }
+            home_view::HomeTile::Keyboard => {
+                // Universal keyboard: no shell app owns the text, so Home
+                // dismisses to the desktop and the topmost overlay floats
+                // above whatever (usually a game) holds focus. The committed
+                // draft is buffered, focus is restored, and the text pastes.
+                crate::controller::hid::diag::diag_info("ui-diag: home launch Keyboard");
+                self.apply_action_outcome(ActionOutcome::Accepted {
+                    cue: NavCue::Action,
+                });
+                Task::batch([
+                    self.close_home(),
+                    self.request_data_input(
+                        Box::new(crate::app::data_input::UniversalDataInputSession::new()),
+                        Some(crate::ui::data_input::DataInputMethod::Keyboard),
+                    ),
+                ])
+            }
+            home_view::HomeTile::Dictation => {
+                // Dictation without both install steps opens the install
+                // manager (same treatment as the Browser tile without an
+                // engine); a ready install launches the overlay directly.
+                // Universal dictation floats above whatever (usually a game)
+                // holds focus; the committed candidate is pasted there.
+                if !self.home_state.speech_ready() {
+                    crate::controller::hid::diag::diag_info(
+                        "ui-diag: home Dictation requested but not installed",
+                    );
+                    self.home_state.open_apps_menu(1);
+                    return Task::none();
+                }
+                crate::controller::hid::diag::diag_info("ui-diag: home launch Dictation");
+                self.apply_action_outcome(ActionOutcome::Accepted {
+                    cue: NavCue::Action,
+                });
+                Task::batch([
+                    self.close_home(),
+                    self.request_data_input(
+                        Box::new(crate::app::data_input::UniversalDataInputSession::new()),
+                        Some(crate::ui::data_input::DataInputMethod::Dictation),
+                    ),
+                ])
             }
         }
     }
@@ -1198,7 +1259,7 @@ impl App {
         }
     }
 
-    /// Shared PS detector for Home/Browser/OSK. PS actions fire on the
+    /// Shared PS detector for Home/Browser/data input. PS actions fire on the
     /// release edge only: a held sample can never toggle a screen.
     pub(crate) fn ps_released(&mut self, readings: &[launcher_input::NavReading]) -> bool {
         let required = crate::ui::launcher::gesture::default_gesture();

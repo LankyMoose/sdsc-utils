@@ -18,21 +18,21 @@
 //! No URL/hash is compiled in: the DLC feed is deployment configuration, not
 //! source. Without configuration the install UI reports that the package is
 //! not configured instead of downloading something arbitrary.
+//!
+//! Transfer plumbing (throttled download, verify, extract, progress) lives in
+//! the shared [`crate::dlc`] core; this module keeps the engine manifest,
+//! validation, versioned store, and restart semantics.
 
+use crate::dlc::{
+    InstallError, InstallOptions, InstallProgress, check_cancel, copy_dir, download, extract_zip,
+    sha256_file_with_progress,
+};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::cmp::Ordering;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering as AtomicOrdering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const REPORT_INTERVAL: Duration = Duration::from_millis(100);
-const THROTTLE_SLICE: Duration = Duration::from_millis(25);
 
 const LOCAL_META_FILE: &str = "engine.json";
 const RUNTIME_DIR_PREFIX: &str = "cef-";
@@ -97,57 +97,6 @@ pub struct EngineMeta {
     pub size: u64,
     #[serde(default)]
     pub changelog: String,
-}
-
-/// Install phases reported to Home while the engine DLC is prepared.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstallProgress {
-    Starting,
-    Downloading { received: u64, total: Option<u64> },
-    Verifying { done: u64, total: u64 },
-    Extracting { done: u64, total: u64 },
-    Finishing,
-}
-
-/// A cooperative install cancel is not a failure; the caller restores the
-/// prior state and clears staging.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InstallError {
-    Cancelled,
-    Failed(String),
-}
-
-impl std::fmt::Display for InstallError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Cancelled => f.write_str("Install cancelled"),
-            Self::Failed(message) => f.write_str(message),
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct InstallOptions {
-    /// `0` = unlimited; otherwise cap the download at this many KB/s. The
-    /// atomic is shared with Home Settings, so a change applies at the next
-    /// chunk boundary of a live download.
-    pub download_limit_kbps: Arc<AtomicU32>,
-    pub cancel: Arc<AtomicBool>,
-}
-
-impl InstallOptions {
-    pub fn new(download_limit_kbps: u32, cancel: Arc<AtomicBool>) -> Self {
-        Self {
-            download_limit_kbps: Arc::new(AtomicU32::new(download_limit_kbps)),
-            cancel,
-        }
-    }
-}
-
-impl Default for InstallOptions {
-    fn default() -> Self {
-        Self::new(0, Arc::new(AtomicBool::new(false)))
-    }
 }
 
 /// Install from the dev DLC feed.
@@ -330,42 +279,9 @@ fn env_manifest() -> Option<EngineManifest> {
     })
 }
 
-/// True when `candidate` is a strictly newer dotted version than `current`.
-/// Non-numeric versions (including empty/"dev") never claim an update.
-pub fn version_is_newer(candidate: &str, current: &str) -> bool {
-    matches!(
-        compare_versions(candidate, current),
-        Some(Ordering::Greater)
-    )
-}
-
-fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
-    let a = version_numbers(a)?;
-    let b = version_numbers(b)?;
-    let len = a.len().max(b.len());
-    for i in 0..len {
-        let av = a.get(i).copied().unwrap_or(0);
-        let bv = b.get(i).copied().unwrap_or(0);
-        match av.cmp(&bv) {
-            Ordering::Equal => {}
-            other => return Some(other),
-        }
-    }
-    Some(Ordering::Equal)
-}
-
-fn version_numbers(raw: &str) -> Option<Vec<u64>> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let numbers: Vec<u64> = raw
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.parse().ok())
-        .collect();
-    (!numbers.is_empty()).then_some(numbers)
-}
+/// Version comparison lives in the shared domain core so every DLC feed
+/// (engine today, speech runtimes tomorrow) compares the same way.
+pub use crate::domain::version::version_is_newer;
 
 /// Read the manifest copy from an installed runtime.
 pub fn read_meta(dir: &Path) -> Option<EngineMeta> {
@@ -495,232 +411,6 @@ fn schedule_pending(data: &Path, path: &Path) {
     let _ = std::fs::write(marker, lines.join("\n"));
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<(), InstallError> {
-    if cancel.load(AtomicOrdering::Relaxed) {
-        Err(InstallError::Cancelled)
-    } else {
-        Ok(())
-    }
-}
-
-/// Token-bucket limiter over the download. The cap is read from a shared
-/// atomic on every chunk, so Home Settings changes apply to a live download.
-/// Sleeping stays in short slices so Cancel is immediate even at a low cap.
-struct RateLimiter {
-    limit_kbps: Arc<AtomicU32>,
-    tokens: f64,
-    last: Instant,
-}
-
-impl RateLimiter {
-    fn new(limit_kbps: Arc<AtomicU32>) -> Self {
-        Self {
-            limit_kbps,
-            tokens: 0.0,
-            last: Instant::now(),
-        }
-    }
-
-    fn throttle(&mut self, bytes: u64, cancel: &AtomicBool) -> Result<(), InstallError> {
-        loop {
-            check_cancel(cancel)?;
-            let kbps = self.limit_kbps.load(AtomicOrdering::Relaxed);
-            if kbps == 0 {
-                self.tokens = 0.0;
-                self.last = Instant::now();
-                return Ok(());
-            }
-            let rate = f64::from(kbps) * 1024.0;
-            let now = Instant::now();
-            let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
-            self.last = now;
-            // One second of burst absorbs scheduler jitter without letting a
-            // long idle period bank unlimited tokens.
-            self.tokens = (self.tokens + elapsed * rate).min(rate);
-            let need = bytes as f64;
-            if self.tokens >= need {
-                self.tokens -= need;
-                return Ok(());
-            }
-            let remaining = Duration::from_secs_f64((need - self.tokens) / rate);
-            std::thread::sleep(remaining.min(THROTTLE_SLICE));
-        }
-    }
-}
-
-fn download(
-    url: &str,
-    dest: &Path,
-    limit_kbps: Arc<AtomicU32>,
-    cancel: &AtomicBool,
-    progress: &mut impl FnMut(InstallProgress),
-) -> Result<(), InstallError> {
-    let response = ureq::get(url)
-        .header("User-Agent", "sdsc-utils")
-        .config()
-        .timeout_global(Some(DOWNLOAD_TIMEOUT))
-        .build()
-        .call()
-        .map_err(|e| InstallError::Failed(format!("download failed: {e}")))?;
-    let expected = response.body().content_length();
-    progress(InstallProgress::Downloading {
-        received: 0,
-        total: expected,
-    });
-    let mut reader = response.into_body().into_reader();
-    let mut file = std::fs::File::create(dest)
-        .map_err(|e| InstallError::Failed(format!("create archive: {e}")))?;
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut limiter = RateLimiter::new(limit_kbps);
-    let mut received = 0u64;
-    let mut last_report = Instant::now();
-    loop {
-        check_cancel(cancel)?;
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| InstallError::Failed(format!("download read: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        received += n as u64;
-        if received > MAX_ARCHIVE_BYTES {
-            return Err(InstallError::Failed(
-                "Browser engine archive is unexpectedly large".to_string(),
-            ));
-        }
-        file.write_all(&buf[..n])
-            .map_err(|e| InstallError::Failed(format!("download write: {e}")))?;
-        limiter.throttle(n as u64, cancel)?;
-        if last_report.elapsed() >= REPORT_INTERVAL {
-            progress(InstallProgress::Downloading {
-                received,
-                total: expected,
-            });
-            last_report = Instant::now();
-        }
-    }
-    progress(InstallProgress::Downloading {
-        received,
-        total: expected,
-    });
-    Ok(())
-}
-
-fn sha256_file_with_progress(
-    path: &Path,
-    cancel: &AtomicBool,
-    progress: &mut impl FnMut(InstallProgress),
-) -> Result<String, InstallError> {
-    let total = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-    progress(InstallProgress::Verifying { done: 0, total });
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| InstallError::Failed(format!("open archive: {e}")))?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    let mut done = 0u64;
-    let mut last_report = Instant::now();
-    loop {
-        check_cancel(cancel)?;
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| InstallError::Failed(format!("hash read: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        done += n as u64;
-        if last_report.elapsed() >= REPORT_INTERVAL {
-            progress(InstallProgress::Verifying { done, total });
-            last_report = Instant::now();
-        }
-    }
-    progress(InstallProgress::Verifying { done, total });
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
-}
-
-fn extract_zip(
-    archive: &Path,
-    dest: &Path,
-    cancel: &AtomicBool,
-    progress: &mut impl FnMut(InstallProgress),
-) -> Result<(), InstallError> {
-    let file = std::fs::File::open(archive)
-        .map_err(|e| InstallError::Failed(format!("open archive: {e}")))?;
-    let mut zip = zip::ZipArchive::new(file)
-        .map_err(|e| InstallError::Failed(format!("read archive: {e}")))?;
-    let total_bytes: u64 = (0..zip.len())
-        .filter_map(|i| zip.by_index(i).ok().map(|entry| entry.size()))
-        .sum();
-    progress(InstallProgress::Extracting {
-        done: 0,
-        total: total_bytes,
-    });
-    let mut done = 0u64;
-    let mut last_report = Instant::now();
-    for i in 0..zip.len() {
-        check_cancel(cancel)?;
-        let mut entry = zip
-            .by_index(i)
-            .map_err(|e| InstallError::Failed(format!("archive entry {i}: {e}")))?;
-        let Some(path) = entry.enclosed_name() else {
-            return Err(InstallError::Failed(format!(
-                "archive entry {i} escapes the install directory"
-            )));
-        };
-        let out = dest.join(path);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&out)
-                .map_err(|e| InstallError::Failed(format!("create dir: {e}")))?;
-        } else {
-            if let Some(parent) = out.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| InstallError::Failed(format!("create dir: {e}")))?;
-            }
-            let mut out_file = std::fs::File::create(&out)
-                .map_err(|e| InstallError::Failed(format!("create file: {e}")))?;
-            std::io::copy(&mut entry, &mut out_file)
-                .map_err(|e| InstallError::Failed(format!("extract file: {e}")))?;
-        }
-        done += entry.size();
-        if last_report.elapsed() >= REPORT_INTERVAL {
-            progress(InstallProgress::Extracting {
-                done,
-                total: total_bytes,
-            });
-            last_report = Instant::now();
-        }
-    }
-    progress(InstallProgress::Extracting {
-        done: total_bytes.max(done),
-        total: total_bytes.max(done),
-    });
-    Ok(())
-}
-
-fn copy_dir(src: &Path, dst: &Path, cancel: &AtomicBool) -> Result<(), InstallError> {
-    for entry in
-        std::fs::read_dir(src).map_err(|e| InstallError::Failed(format!("read dir: {e}")))?
-    {
-        check_cancel(cancel)?;
-        let entry = entry.map_err(|e| InstallError::Failed(format!("read dir entry: {e}")))?;
-        let path = entry.path();
-        let out = dst.join(entry.file_name());
-        if path.is_dir() {
-            std::fs::create_dir_all(&out)
-                .map_err(|e| InstallError::Failed(format!("create dir: {e}")))?;
-            copy_dir(&path, &out, cancel)?;
-        } else {
-            std::fs::copy(&path, &out)
-                .map_err(|e| InstallError::Failed(format!("copy file: {e}")))?;
-        }
-    }
-    Ok(())
-}
-
 /// Find the directory containing the CEF runtime (handles archives that wrap
 /// everything in `cef_windows_x86_64/`).
 fn find_runtime_root(root: &Path) -> Option<PathBuf> {
@@ -831,6 +521,7 @@ pub fn cleanup_pending_uninstall() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sdsc-test-{name}-{}", std::process::id()));

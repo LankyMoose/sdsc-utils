@@ -1,105 +1,105 @@
-//! QWERTY controller keyboard: D-pad focus + Cross activate.
+//! Controller keyboard: D-pad focus + Cross activate.
+//!
+//! One half of the system data-input overlay (the other half is dictation).
+//! Keys emit semantic output; routing and close policy live with the caller.
 
 use super::{Dir, Layer};
 
-/// One QWERTY key. Character keys commit text; the rest are control actions.
+/// One keyboard key. Character keys commit text; the rest are control actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OskKey {
+pub enum DataInputKey {
     Char(char),
     Space,
     Backspace,
     Enter,
     Layer,
-    Mic,
     Close,
 }
 
-const ALPHA: &[&[OskKey]] = &[
+const ALPHA: &[&[DataInputKey]] = &[
     &[
-        OskKey::Char('q'),
-        OskKey::Char('w'),
-        OskKey::Char('e'),
-        OskKey::Char('r'),
-        OskKey::Char('t'),
-        OskKey::Char('y'),
-        OskKey::Char('u'),
-        OskKey::Char('i'),
-        OskKey::Char('o'),
-        OskKey::Char('p'),
+        DataInputKey::Char('q'),
+        DataInputKey::Char('w'),
+        DataInputKey::Char('e'),
+        DataInputKey::Char('r'),
+        DataInputKey::Char('t'),
+        DataInputKey::Char('y'),
+        DataInputKey::Char('u'),
+        DataInputKey::Char('i'),
+        DataInputKey::Char('o'),
+        DataInputKey::Char('p'),
     ],
     &[
-        OskKey::Char('a'),
-        OskKey::Char('s'),
-        OskKey::Char('d'),
-        OskKey::Char('f'),
-        OskKey::Char('g'),
-        OskKey::Char('h'),
-        OskKey::Char('j'),
-        OskKey::Char('k'),
-        OskKey::Char('l'),
+        DataInputKey::Char('a'),
+        DataInputKey::Char('s'),
+        DataInputKey::Char('d'),
+        DataInputKey::Char('f'),
+        DataInputKey::Char('g'),
+        DataInputKey::Char('h'),
+        DataInputKey::Char('j'),
+        DataInputKey::Char('k'),
+        DataInputKey::Char('l'),
     ],
     &[
-        OskKey::Char('z'),
-        OskKey::Char('x'),
-        OskKey::Char('c'),
-        OskKey::Char('v'),
-        OskKey::Char('b'),
-        OskKey::Char('n'),
-        OskKey::Char('m'),
+        DataInputKey::Char('z'),
+        DataInputKey::Char('x'),
+        DataInputKey::Char('c'),
+        DataInputKey::Char('v'),
+        DataInputKey::Char('b'),
+        DataInputKey::Char('n'),
+        DataInputKey::Char('m'),
     ],
     &[
-        OskKey::Layer,
-        OskKey::Mic,
-        OskKey::Space,
-        OskKey::Backspace,
-        OskKey::Enter,
-        OskKey::Close,
+        DataInputKey::Layer,
+        DataInputKey::Space,
+        DataInputKey::Backspace,
+        DataInputKey::Enter,
+        DataInputKey::Close,
     ],
 ];
 
-const SYMBOL: &[&[OskKey]] = &[
+const SYMBOL: &[&[DataInputKey]] = &[
     &[
-        OskKey::Char('1'),
-        OskKey::Char('2'),
-        OskKey::Char('3'),
-        OskKey::Char('4'),
-        OskKey::Char('5'),
-        OskKey::Char('6'),
-        OskKey::Char('7'),
-        OskKey::Char('8'),
-        OskKey::Char('9'),
-        OskKey::Char('0'),
+        DataInputKey::Char('1'),
+        DataInputKey::Char('2'),
+        DataInputKey::Char('3'),
+        DataInputKey::Char('4'),
+        DataInputKey::Char('5'),
+        DataInputKey::Char('6'),
+        DataInputKey::Char('7'),
+        DataInputKey::Char('8'),
+        DataInputKey::Char('9'),
+        DataInputKey::Char('0'),
     ],
     &[
-        OskKey::Char('-'),
-        OskKey::Char('/'),
-        OskKey::Char(':'),
-        OskKey::Char(';'),
-        OskKey::Char('('),
-        OskKey::Char(')'),
-        OskKey::Char('$'),
-        OskKey::Char('&'),
-        OskKey::Char('@'),
-        OskKey::Char('"'),
+        DataInputKey::Char('-'),
+        DataInputKey::Char('/'),
+        DataInputKey::Char(':'),
+        DataInputKey::Char(';'),
+        DataInputKey::Char('('),
+        DataInputKey::Char(')'),
+        DataInputKey::Char('$'),
+        DataInputKey::Char('&'),
+        DataInputKey::Char('@'),
+        DataInputKey::Char('"'),
     ],
     &[
-        OskKey::Char('.'),
-        OskKey::Char(','),
-        OskKey::Char('?'),
-        OskKey::Char('!'),
-        OskKey::Char('\''),
-        OskKey::Char('#'),
-        OskKey::Char('%'),
-        OskKey::Char('+'),
-        OskKey::Char('='),
+        DataInputKey::Char('.'),
+        DataInputKey::Char(','),
+        DataInputKey::Char('?'),
+        DataInputKey::Char('!'),
+        DataInputKey::Char('\''),
+        DataInputKey::Char('#'),
+        DataInputKey::Char('%'),
+        DataInputKey::Char('+'),
+        DataInputKey::Char('='),
     ],
     &[
-        OskKey::Layer,
-        OskKey::Mic,
-        OskKey::Space,
-        OskKey::Backspace,
-        OskKey::Enter,
-        OskKey::Close,
+        DataInputKey::Layer,
+        DataInputKey::Space,
+        DataInputKey::Backspace,
+        DataInputKey::Enter,
+        DataInputKey::Close,
     ],
 ];
 
@@ -118,7 +118,7 @@ impl QwertyKeyboard {
         self.focus = 0;
     }
 
-    pub fn rows(&self) -> &'static [&'static [OskKey]] {
+    pub fn rows(&self) -> &'static [&'static [DataInputKey]] {
         match self.layer {
             Layer::Alpha => ALPHA,
             Layer::Symbol => SYMBOL,
@@ -129,12 +129,12 @@ impl QwertyKeyboard {
         self.rows().iter().map(|row| row.len()).sum()
     }
 
-    pub fn focus_key(&self) -> OskKey {
+    pub fn focus_key(&self) -> DataInputKey {
         self.rows()
             .iter()
             .flat_map(|row| row.iter().copied())
             .nth(self.focus)
-            .unwrap_or(OskKey::Close)
+            .unwrap_or(DataInputKey::Close)
     }
 
     /// Grid position of the focus cursor as (row, col).
@@ -191,19 +191,18 @@ impl QwertyKeyboard {
     }
 }
 
-impl OskKey {
+impl DataInputKey {
     pub fn label(self, layer: Layer) -> String {
         match self {
-            OskKey::Char(ch) => ch.to_string(),
-            OskKey::Space => "Space".to_string(),
-            OskKey::Backspace => "Bksp".to_string(),
-            OskKey::Enter => "Enter".to_string(),
-            OskKey::Layer => match layer {
+            DataInputKey::Char(ch) => ch.to_string(),
+            DataInputKey::Space => "Space".to_string(),
+            DataInputKey::Backspace => "Bksp".to_string(),
+            DataInputKey::Enter => "Enter".to_string(),
+            DataInputKey::Layer => match layer {
                 Layer::Alpha => "123".to_string(),
                 Layer::Symbol => "abc".to_string(),
             },
-            OskKey::Mic => "Mic".to_string(),
-            OskKey::Close => "Close".to_string(),
+            DataInputKey::Close => "Close".to_string(),
         }
     }
 }
@@ -215,21 +214,21 @@ mod tests {
     #[test]
     fn focus_wraps_rows_and_layers_stay_in_range() {
         let mut qwerty = QwertyKeyboard::new();
-        assert_eq!(qwerty.focus_key(), OskKey::Char('q'));
+        assert_eq!(qwerty.focus_key(), DataInputKey::Char('q'));
         qwerty.move_focus(Dir::Left);
-        assert_eq!(qwerty.focus_key(), OskKey::Char('p'));
+        assert_eq!(qwerty.focus_key(), DataInputKey::Char('p'));
         qwerty.move_focus(Dir::Down);
-        assert_eq!(qwerty.focus_key(), OskKey::Char('l'));
+        assert_eq!(qwerty.focus_key(), DataInputKey::Char('l'));
         qwerty.move_focus(Dir::Down);
-        assert_eq!(qwerty.focus_key(), OskKey::Char('m'));
+        assert_eq!(qwerty.focus_key(), DataInputKey::Char('m'));
         qwerty.move_focus(Dir::Down);
-        assert_eq!(qwerty.focus_key(), OskKey::Close);
+        assert_eq!(qwerty.focus_key(), DataInputKey::Close);
         qwerty.move_focus(Dir::Up);
-        assert_eq!(qwerty.focus_key(), OskKey::Char('n'));
+        assert_eq!(qwerty.focus_key(), DataInputKey::Char('b'));
         qwerty.toggle_layer();
         assert_eq!(qwerty.layer, Layer::Symbol);
         assert!(qwerty.focus < qwerty.key_count());
-        assert_eq!(OskKey::Layer.label(qwerty.layer), "abc");
+        assert_eq!(DataInputKey::Layer.label(qwerty.layer), "abc");
     }
 
     #[test]
@@ -237,9 +236,9 @@ mod tests {
         let mut qwerty = QwertyKeyboard::new();
         qwerty.move_focus(Dir::Down);
         qwerty.move_focus(Dir::Right);
-        assert_ne!(qwerty.focus_key(), OskKey::Char('q'));
+        assert_ne!(qwerty.focus_key(), DataInputKey::Char('q'));
         qwerty.reset();
-        assert_eq!(qwerty.focus_key(), OskKey::Char('q'));
+        assert_eq!(qwerty.focus_key(), DataInputKey::Char('q'));
     }
 
     #[test]
@@ -250,6 +249,6 @@ mod tests {
         qwerty.move_focus(Dir::Right);
         qwerty.move_focus(Dir::Right);
         assert_eq!(qwerty.focus_pos(), (1, 2));
-        assert_eq!(qwerty.focus_key(), OskKey::Char('d'));
+        assert_eq!(qwerty.focus_key(), DataInputKey::Char('d'));
     }
 }
