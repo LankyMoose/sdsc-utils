@@ -320,6 +320,11 @@ impl App {
                 task
             }
             None => {
+                // A PS-suspended universal session resumes verbatim instead
+                // of opening a shell screen.
+                if self.data_input.has_suspended_input() {
+                    return self.resume_suspended_data_input();
+                }
                 // A Launcher window can still be closing (its id lives until
                 // WindowClosed), so defer the resume instead of losing the
                 // second press.
@@ -492,6 +497,9 @@ impl App {
         if self.home_closing() {
             return Task::none();
         }
+        // A fresh Home ends any PS-parked input session; reopening
+        // universal input starts clean.
+        self.data_input.drop_suspended_input();
         if self.home_visible
             && let Some(id) = self.shell_window
         {

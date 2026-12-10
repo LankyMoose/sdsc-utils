@@ -221,8 +221,11 @@ dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
   sessions label the confirm key **OK**
   (copy + close + auto-paste with a restorable clipboard fallback); field
   sessions keep **Enter**. OK is the only universal commit path:
-  Circle, Esc, PS, and physical keys dismiss and drop the draft (dictation
-  cancel discards only the unconfirmed candidate, as in field flows).
+  Circle returns to Home and drops the draft, Esc/PS/physical keys dismiss
+  and drop it (dictation cancel discards only the unconfirmed candidate,
+  as in field flows). PS on a bare desktop parks the session instead of
+  closing it; the next PS resumes it verbatim with topmost re-asserted
+  (`data_input.suspend/resume`).
   A background page losing focus closes field
   sessions only — universal sessions survive (`page_blur` guard).
 - DLC transfer plumbing (throttled download, SHA-256 verify, zip/tar.bz2

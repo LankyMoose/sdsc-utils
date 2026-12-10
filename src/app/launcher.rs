@@ -734,6 +734,10 @@ impl App {
                 };
                 self.replay_pad_dir(action)
             }
+            // Debug-only: full PS press/release chord through the live poll
+            // path (arming, release-edge detection, owner routing), so PS
+            // suspend/resume is exercised instead of `screen.ps`.
+            "pad.ps" => self.replay_pad_ps(),
             "key" => {
                 let key = step
                     .params
@@ -1385,6 +1389,17 @@ impl App {
 
     fn on_pad_input_inner(&mut self, edge: crate::domain::pad::InputEdge) -> Task<Message> {
         let poll_started = Instant::now();
+        // A PS-suspended universal session preempts every owner, but only on
+        // a bare desktop: the next PS press restores the overlay verbatim
+        // instead of toggling a shell screen.
+        if self.data_input.has_suspended_input()
+            && !self.home_visible
+            && !self.browser_visible
+            && !self.launcher_visible
+            && self.ps_released(&edge.readings)
+        {
+            return self.resume_suspended_data_input();
+        }
         let launcher_open = self.launcher_visible;
         // Edge transport is lossy by design (try_send drops when full): log
         // seq gaps while Launcher is open so silent d-pad losses are visible.
@@ -1451,6 +1466,12 @@ impl App {
                 crate::controller::hid::diag::diag_info(
                     "ui-diag: PS dismisses screen over data input",
                 );
+                if self.data_input.entry_preset.is_some() {
+                    // Universal suspends with its draft intact; the next PS
+                    // resumes the session verbatim. Field hosts already hold
+                    // committed text, so plain close is lossless there.
+                    return self.suspend_universal_data_input();
+                }
                 return self.close_data_input("home").chain(self.ps_screen_toggle());
             }
             return self.on_data_input_tap_actions(tap_actions);

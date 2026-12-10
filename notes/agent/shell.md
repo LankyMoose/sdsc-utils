@@ -21,7 +21,8 @@ HWND**. `src/app/shell.rs` owns the window; `home_window` / `browser_window` /
 
 - PS is a **hide/resume toggle**. While a shell screen owns the pad, PS hides
   the warm window to the desktop; the next PS shows the same window and mode.
-  No create/destroy, no deferred resume.
+  No create/destroy, no deferred resume. A PS-suspended universal input
+  session resumes verbatim instead (draft, caret, suggestions intact).
 - Circle from Launcher returns Home. In Browser, Circle opens the tabs view;
   a second Circle returns Home. Home is never an overlay on a running managed
   app.

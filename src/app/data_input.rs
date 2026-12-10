@@ -210,6 +210,20 @@ pub struct SystemDataInput {
     /// Circle/back behavior; `Some` is a direct preset (universal tiles) that
     /// dismisses instead of stepping back.
     pub(crate) entry_preset: Option<DataInputMethod>,
+    /// A universal session dismissed by PS with its draft intact. The next
+    /// PS press restores it verbatim instead of opening a shell screen.
+    /// Fresh `request_data_input` or `open_home` calls drop it.
+    suspended: Option<SuspendedDataInput>,
+}
+
+/// A universal session parked by PS: full UI + consumer state, moved out of
+/// the live slot so pad routing treats input as closed while the overlay
+/// window stays warm-but-hidden.
+struct SuspendedDataInput {
+    state: DataInputState,
+    session: Box<dyn DataInputSession>,
+    context: DataInputContext,
+    entry_preset: Option<DataInputMethod>,
 }
 
 impl SystemDataInput {
@@ -226,7 +240,18 @@ impl SystemDataInput {
             predictor: crate::predict::Predictor::new(),
             context: DataInputContext::plain(),
             entry_preset: None,
+            suspended: None,
         }
+    }
+
+    /// A parked universal session is waiting on PS resume.
+    pub(crate) fn has_suspended_input(&self) -> bool {
+        self.suspended.is_some()
+    }
+
+    /// Drop a parked PS suspension (fresh Home/session supersedes it).
+    pub(crate) fn drop_suspended_input(&mut self) {
+        self.suspended = None;
     }
 }
 
@@ -245,8 +270,10 @@ impl App {
         // predictor overlay on every open so completions track the catalog.
         self.refresh_predict_overlay();
         // A fresh input session owns the screen now; a stale buffered paste
-        // from an earlier commit must not fire into it.
+        // from an earlier commit must not fire into it. A parked PS
+        // suspension is superseded as well.
         self.universal_return.take();
+        self.data_input.suspended = None;
         self.data_input.context = session.context();
         // Warm the recognizer pool while the user chooses/types; the first
         // dictation then starts without the full model-load cost.
@@ -383,6 +410,74 @@ impl App {
         // so winit thinks it is already hidden and `set_mode(Hidden)` no-ops.
         let hide = crate::ui::layout::hide_overlay_without_activate(id);
         hide.chain(post_hide)
+    }
+
+    /// PS-dismiss a universal session, keeping its draft for resume. The
+    /// overlay window hides but stays warm; UI state, consumer session,
+    /// context, and preset move to the stash, so pad routing treats input
+    /// as closed while the next PS press restores everything verbatim.
+    /// Field sessions never suspend: their hosts already hold committed
+    /// text, so plain close is lossless there.
+    pub(crate) fn suspend_universal_data_input(&mut self) -> Task<Message> {
+        if !self.data_input.state.open {
+            return Task::none();
+        }
+        let _ = self.stop_data_input_dictation("ps_suspend");
+        let state = std::mem::take(&mut self.data_input.state);
+        let session = self.data_input.session.take();
+        let context = std::mem::take(&mut self.data_input.context);
+        let entry_preset = self.data_input.entry_preset.take();
+        let Some(session) = session else {
+            return self.close_data_input("home");
+        };
+        self.data_input.suspended = Some(SuspendedDataInput {
+            state,
+            session,
+            context,
+            entry_preset,
+        });
+        self.data_input.nav_epoch = self.data_input.nav_epoch.wrapping_add(1);
+        crate::platform::trace::event(crate::platform::trace::Lane::Platform, "data_input.suspend")
+            .field(
+                "target",
+                self.data_input
+                    .suspended
+                    .as_ref()
+                    .map(|s| s.state.host_label)
+                    .unwrap_or(""),
+            )
+            .emit();
+        match self.data_input.window {
+            Some(id) => crate::ui::layout::hide_overlay_without_activate(id),
+            None => Task::none(),
+        }
+    }
+
+    /// Resume a PS-suspended universal session verbatim. Re-asserts topmost
+    /// on the overlay window; restarts dictation capture only when it was
+    /// mid-listen (review/error phases persist as-is).
+    pub(crate) fn resume_suspended_data_input(&mut self) -> Task<Message> {
+        let Some(suspended) = self.data_input.suspended.take() else {
+            return Task::none();
+        };
+        self.data_input.state = suspended.state;
+        self.data_input.session = Some(suspended.session);
+        self.data_input.context = suspended.context;
+        self.data_input.entry_preset = suspended.entry_preset;
+        self.data_input.nav_epoch = self.data_input.nav_epoch.wrapping_add(1);
+        crate::platform::trace::event(crate::platform::trace::Lane::Platform, "data_input.resume")
+            .field("target", self.data_input.state.host_label)
+            .emit();
+        let show = self.show_data_input_window();
+        if self.data_input.state.mode == DataInputMode::Dictation
+            && matches!(
+                self.data_input.state.dictation.phase,
+                DictationPhase::Loading | DictationPhase::Listening
+            )
+        {
+            return show.chain(self.start_data_input_dictation());
+        }
+        show
     }
 
     pub(crate) fn on_data_input_window_closed(&mut self, id: window::Id) -> Task<Message> {
@@ -546,11 +641,11 @@ impl App {
         task
     }
 
-    /// Circle steps back to the chooser on field flows (preset `None`) and
-    /// dismisses on direct preset flows (no chooser to return to). Exits
-    /// never commit: the only commit path is Enter/Done. Universal drafts
-    /// are dropped on cancel, mirroring how field exits never synthesize
-    /// host text.
+    /// Circle steps back to the chooser on field flows (preset `None`),
+    /// keeping typed context. Direct preset flows (universal tiles) have no
+    /// chooser to return to, so the overlay dismisses and Home reopens.
+    /// Exits never commit: OK is the only universal commit path, mirroring
+    /// how field exits never synthesize host text.
     fn back_from_method(&mut self, reason: &'static str) -> Task<Message> {
         if self.data_input.entry_preset.is_none() {
             crate::platform::trace::event(
@@ -564,7 +659,7 @@ impl App {
             self.data_input.nav_epoch = self.data_input.nav_epoch.wrapping_add(1);
             Task::none()
         } else {
-            self.close_data_input(reason)
+            self.close_data_input(reason).chain(self.open_home())
         }
     }
 
@@ -966,6 +1061,39 @@ impl App {
             return self.on_browser_pad(&[reading], &[action]);
         }
         Task::none()
+    }
+
+    /// Debug replay: one PS press/release chord through the live poll path
+    /// (arming, release-edge detection, owner routing). Used to exercise PS
+    /// suspend/resume of universal input; `screen.ps` bypasses the poll.
+    #[cfg(debug_assertions)]
+    pub(crate) fn replay_pad_ps(&mut self) -> Task<Message> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(1_000_000);
+        let pad = crate::domain::pad::PadId("replay".into());
+        let edge = |held_ps: bool| {
+            let mut sample = crate::domain::pad::PadSample::default();
+            if held_ps {
+                sample
+                    .held
+                    .insert(crate::domain::gesture::GestureControl::Ps);
+            }
+            crate::domain::pad::InputEdge {
+                readings: vec![crate::ui::launcher::input::NavReading {
+                    id: pad.clone(),
+                    sample,
+                    source: "replay",
+                }],
+                actions: Vec::new(),
+                seq: SEQ.fetch_add(1, Ordering::Relaxed),
+                reason: crate::domain::pad::SnapshotReason::Sample,
+                pad_count: 1,
+                analog_changed: false,
+            }
+        };
+        let press = self.on_pad_input(edge(true));
+        let release = self.on_pad_input(edge(false));
+        press.chain(release)
     }
 
     /// A finished dictation commit dismisses the session; the session applies
