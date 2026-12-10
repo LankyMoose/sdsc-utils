@@ -220,7 +220,9 @@ dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
   overlay caret inserts/deletes at position (L1/R1 move it). Universal
   sessions label the confirm key **Done**
   (copy + close + auto-paste with a restorable clipboard fallback); field
-  sessions keep **Enter**. A background page losing focus closes field
+  sessions keep **Enter**. Universal exits never drop the draft: Done,
+  Circle, Esc, PS, and physical keys all commit it first (empty drafts
+  no-op). A background page losing focus closes field
   sessions only — universal sessions survive (`page_blur` guard).
 - DLC transfer plumbing (throttled download, SHA-256 verify, zip/tar.bz2
   extract, progress/error types) is shared in `src/dlc/`; engine

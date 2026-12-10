@@ -209,7 +209,7 @@ pub struct SystemDataInput {
     /// How this invocation entered: `None` means the ModeSelect chooser owns
     /// Circle/back behavior; `Some` is a direct preset (universal tiles) that
     /// dismisses instead of stepping back.
-    entry_preset: Option<DataInputMethod>,
+    pub(crate) entry_preset: Option<DataInputMethod>,
 }
 
 impl SystemDataInput {
@@ -465,7 +465,14 @@ impl App {
             .as_ref()
             .map(|session| session.keyboard_close_reason(self, escape))
             .unwrap_or("keyboard");
-        let close = self.close_data_input(reason);
+        // Universal buffers its draft: any overlay dismissal commits it like
+        // Done does, mirroring pad Circle/PS. Field hosts already hold
+        // committed text, so they just close.
+        let close = if self.data_input.entry_preset.is_some() {
+            self.commit_universal_and_close(reason)
+        } else {
+            self.close_data_input(reason)
+        };
         if escape {
             return close;
         }
@@ -543,8 +550,12 @@ impl App {
         task
     }
 
-    /// Circle steps back to the chooser on field flows (preset `None`) and
-    /// dismisses on direct preset flows (no chooser to return to).
+    /// Circle steps back to the chooser on field flows (preset `None`),
+    /// keeping typed context. Direct preset flows (universal tiles) have no
+    /// chooser to return to, so every exit commits the buffered draft
+    /// exactly like Done: field hosts already hold committed text, and the
+    /// universal equivalent of "nothing is ever lost" is copy + close +
+    /// auto-paste. Empty drafts make the commit a silent no-op.
     fn back_from_method(&mut self, reason: &'static str) -> Task<Message> {
         if self.data_input.entry_preset.is_none() {
             crate::platform::trace::event(
@@ -558,8 +569,18 @@ impl App {
             self.data_input.nav_epoch = self.data_input.nav_epoch.wrapping_add(1);
             Task::none()
         } else {
-            self.close_data_input(reason)
+            self.commit_universal_and_close(reason)
         }
+    }
+
+    /// Universal exit path: commit the buffered draft (copy + auto-paste),
+    /// mirroring Done. The copy skips empty drafts; the delayed paste no-ops
+    /// when a shell screen owns the screen, leaving the text on the
+    /// clipboard for a manual paste.
+    pub(crate) fn commit_universal_and_close(&mut self, reason: &'static str) -> Task<Message> {
+        self.apply_data_input_enter()
+            .chain(self.close_data_input(reason))
+            .chain(self.schedule_universal_paste())
     }
 
     fn on_mode_select_tap(&mut self, button: PadButton) -> Task<Message> {

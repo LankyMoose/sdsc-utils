@@ -659,6 +659,7 @@ impl App {
             "home.menu_confirm" => {
                 self.on_home_message(crate::ui::home::HomeMessage::AppsMenuConfirm)
             }
+            "home.back" => self.on_home_message(crate::ui::home::HomeMessage::Close),
             "manual_add" => {
                 let open = if self.launcher_visible {
                     Task::none()
@@ -1450,6 +1451,14 @@ impl App {
                 crate::controller::hid::diag::diag_info(
                     "ui-diag: PS dismisses screen over data input",
                 );
+                if self.data_input.entry_preset.is_some() {
+                    // Universal buffers its draft instead of inserting
+                    // incrementally, so dismissing must commit it like Done
+                    // does; field hosts already hold committed text.
+                    return self
+                        .commit_universal_and_close("home")
+                        .chain(self.ps_screen_toggle());
+                }
                 return self.close_data_input("home").chain(self.ps_screen_toggle());
             }
             return self.on_data_input_tap_actions(tap_actions);

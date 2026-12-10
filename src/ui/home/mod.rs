@@ -1459,6 +1459,17 @@ impl State {
         self.info_scroll_y = 0.0;
     }
 
+    /// Pop the info view one level back to its action menu (Circle/Esc).
+    /// Returns false when no info view owns the screen. `open_apps_menu`
+    /// clears the info state and resets the menu focus.
+    pub fn back_from_info(&mut self) -> bool {
+        let Some(index) = self.apps_info else {
+            return false;
+        };
+        self.open_apps_menu(index);
+        true
+    }
+
     pub fn app_dimmed(&self, app: ManagedApp) -> bool {
         match app {
             ManagedApp::Browser => !self.engine_ready,
@@ -3558,6 +3569,20 @@ mod tests {
         assert!(state.tile_enabled(HomeTile::Browser));
         assert!(state.tile_enabled(HomeTile::Keyboard));
         assert!(state.tile_enabled(HomeTile::Dictation));
+    }
+
+    #[test]
+    fn info_back_step_returns_to_its_action_menu() {
+        let mut state = State::default();
+        assert!(!state.back_from_info());
+        state.show_app_info(1);
+        assert_eq!(state.apps_info, Some(1));
+        assert!(state.back_from_info());
+        // Menu restored at the same index with reset focus; info cleared.
+        assert_eq!(state.apps_menu, Some(1));
+        assert_eq!(state.apps_info, None);
+        assert_eq!(state.apps_menu_focus, 0);
+        assert!(!state.back_from_info());
     }
 
     #[test]

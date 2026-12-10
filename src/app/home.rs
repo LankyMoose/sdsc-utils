@@ -771,11 +771,15 @@ impl App {
             HomeMessage::AppsMenuConfirm => self.apps_menu_confirm(),
             HomeMessage::AppsMenuClose => {
                 self.home_state.close_apps_menu();
+                self.apply_nav_cue(NavCue::Action);
                 Task::none()
             }
             HomeMessage::Confirm => {
                 if self.home_state.apps_info.is_some() {
+                    // Dismiss the info view outright; Circle steps back to
+                    // the action menu instead.
                     self.home_state.close_app_info();
+                    self.apply_nav_cue(NavCue::Action);
                     Task::none()
                 } else if self.home_state.settings_open {
                     if self.home_state.settings_menu_open() {
@@ -792,8 +796,10 @@ impl App {
                 }
             }
             HomeMessage::Close => {
-                if self.home_state.apps_info.is_some() {
-                    self.home_state.close_app_info();
+                if self.home_state.back_from_info() {
+                    // Info steps back to its action menu (one level), with
+                    // the same exit cue as dismissing the menu itself.
+                    self.apply_nav_cue(NavCue::Action);
                     Task::none()
                 } else if self.home_state.settings_open {
                     if self.home_state.settings_menu_open() {
@@ -806,6 +812,7 @@ impl App {
                     Task::none()
                 } else if self.home_state.apps_menu.is_some() {
                     self.home_state.close_apps_menu();
+                    self.apply_nav_cue(NavCue::Action);
                     Task::none()
                 } else if self.home_state.collapse_dock(Instant::now()) {
                     self.play_ui_cue(UiSoundKind::Slide);

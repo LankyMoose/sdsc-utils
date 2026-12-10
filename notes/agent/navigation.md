@@ -105,13 +105,15 @@ universal sessions behave the same. The overlay caret inserts/deletes at
 position; L1/R1 and the on-screen `<` `>` keys move it (CEF page fields
 mirror with ArrowLeft/Right). Universal sessions label the Enter key
 **Done** (copy + close + auto-paste); field sessions keep **Enter** (submit
-to the host). A background page losing focus never dismisses a universal
+to the host). Universal exits never drop the draft: Done, Circle, Esc, PS,
+and physical keys all commit it first (empty drafts no-op). A background
+page losing focus never dismisses a universal
 session (`page_blur` guard); field flows still close on blur.
 
 Word-complete suggestions (`src/predict/`: ESDB lexicon + recency-ordered game-title overlay) render above the QWERTY grid while the trailing word has completions. Same clamp-only, cue-on-accept rules as every list.
 
 - **Up** from the top grid row enters the strip (nearest cell); **Left/Right** move with clamp-only bounds (silent at the ends); **Down** returns to the grid; **Up** while in the strip is a silent no-op.
-- **Cross** inserts only the completion remainder through the normal text path (`osk.predict.commit`, wire-stable trace name); **Circle** steps back to the ModeSelect chooser on field flows and dismisses on direct preset flows. No auto-insert, no trailing space; the strip hides when the word is complete.
+- **Cross** inserts only the completion remainder through the normal text path (`osk.predict.commit`, wire-stable trace name); **Circle** steps back to the ModeSelect chooser on field flows and commits-then-dismisses on universal flows (same as Done; empty drafts no-op). No auto-insert, no trailing space; the strip hides when the word is complete.
 - Rejected/no-op moves are silent; accepted moves and the commit own exactly one cue each. `osk.predict.suggest` traces only when suggestions exist.
 - ModeSelect moves (Up/Down between Keyboard/Dictation) and activation (Cross) follow the same one-cue rule; Left/Right are silent no-ops.
 
