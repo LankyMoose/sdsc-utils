@@ -2958,22 +2958,10 @@ fn tile_button<'a>(
         progress_tile_body(state, icon, title, width, 22.0, TILE_TITLE, selected, fade)
     } else if matches!(tile, HomeTile::Dictation) && state.speech_installing.is_some() {
         speech_progress_tile_body(state, icon, title, width, 22.0, TILE_TITLE, selected, fade)
-    } else if matches!(tile, HomeTile::Browser) && !state.engine_ready {
-        stack![
-            normal,
-            container(faded_svg(
-                svg_icon::DOWNLOAD_SVG,
-                14.0,
-                theme::WARNING,
-                fade,
-            ))
-            .width(Fill)
-            .height(Fill)
-            .align_x(Alignment::End)
-            .align_y(Alignment::Start),
-        ]
-        .into()
-    } else if matches!(tile, HomeTile::Dictation) && !state.speech_ready() {
+    } else if matches!(tile, HomeTile::Browser) && !state.engine_ready
+        || matches!(tile, HomeTile::Dictation) && !state.speech_ready()
+    {
+        // Uninstalled DLC badge, shared by both managed tiles.
         stack![
             normal,
             container(faded_svg(
