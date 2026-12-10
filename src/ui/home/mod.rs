@@ -1459,14 +1459,23 @@ impl State {
         self.info_scroll_y = 0.0;
     }
 
-    /// Pop the info view one level back to its action menu (Circle/Esc).
-    /// Returns false when no info view owns the screen. `open_apps_menu`
-    /// clears the info state and resets the menu focus.
+    /// Pop the info view one level back to its action menu (Circle/Esc),
+    /// restoring focus to the Info action that opened it. Returns false
+    /// when no info view owns the screen. `open_apps_menu` clears the info
+    /// state and resets focus; the Info position varies per install state,
+    /// so re-resolve it.
     pub fn back_from_info(&mut self) -> bool {
         let Some(index) = self.apps_info else {
             return false;
         };
         self.open_apps_menu(index);
+        if let Some(info_at) = self
+            .app_actions(index)
+            .iter()
+            .position(|action| matches!(action, AppAction::Info))
+        {
+            self.apps_menu_focus = info_at;
+        }
         true
     }
 
@@ -3575,13 +3584,23 @@ mod tests {
     fn info_back_step_returns_to_its_action_menu() {
         let mut state = State::default();
         assert!(!state.back_from_info());
-        state.show_app_info(1);
-        assert_eq!(state.apps_info, Some(1));
+        // Uninstalled Browser: menu is [Install, Info]; focus the Info row,
+        // open it, then step back onto Info — not Install.
+        state.open_apps_menu(0);
+        state.apps_menu_focus = 1;
+        state.show_app_info(0);
+        assert_eq!(state.apps_info, Some(0));
         assert!(state.back_from_info());
-        // Menu restored at the same index with reset focus; info cleared.
-        assert_eq!(state.apps_menu, Some(1));
+        assert_eq!(state.apps_menu, Some(0));
         assert_eq!(state.apps_info, None);
-        assert_eq!(state.apps_menu_focus, 0);
+        assert_eq!(state.apps_menu_focus, 1);
+        assert_eq!(state.apps_menu_action(), Some(AppAction::Info));
+        // Installed Browser: menu is [Uninstall, Info]; same restore.
+        state.engine_ready = true;
+        state.show_app_info(0);
+        assert!(state.back_from_info());
+        assert_eq!(state.apps_menu_focus, 1);
+        assert_eq!(state.apps_menu_action(), Some(AppAction::Info));
         assert!(!state.back_from_info());
     }
 

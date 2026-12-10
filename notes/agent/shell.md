@@ -60,8 +60,9 @@ Browser, not an overlay on top of them.
   Browser tile exactly when its DLC is missing: dimmed tile + download
   badge, `Install` first in its menu, `Not installed` status (`tile_dimmed`
   covers both; Keyboard is the only always-live tile). Circle/Esc on the
-  info view steps back to the app's action menu (Cross dismisses it); menu
-  and info entry/exit each own exactly one Action cue.
+  info view steps back to the app's action menu with Info refocused
+  (Cross is inert there); menu and info entry/exit each own exactly one
+  Action cue.
 - Home opens on PS, on auto-open, from Circle out of Launcher, or from Circle in
   the Browser tabs view.
 - Home is raised above Settings/popup while visible. The shared shell itself is

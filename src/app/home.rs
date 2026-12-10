@@ -776,10 +776,8 @@ impl App {
             }
             HomeMessage::Confirm => {
                 if self.home_state.apps_info.is_some() {
-                    // Dismiss the info view outright; Circle steps back to
-                    // the action menu instead.
-                    self.home_state.close_app_info();
-                    self.apply_nav_cue(NavCue::Action);
+                    // Nothing to confirm in the info view; Cross is inert
+                    // here. Circle steps back to the action menu.
                     Task::none()
                 } else if self.home_state.settings_open {
                     if self.home_state.settings_menu_open() {
