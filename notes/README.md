@@ -53,7 +53,8 @@ the file/token index, then the owning contract.
 | [speech-dlc.md](work/speech-dlc.md) | Superseded by onnx-pivot (Vosk removed 2026-12-09); DLC history only. |
 | [osk-stt-candidates.md](work/osk-stt-candidates.md) | Implemented (needs real-mic QA): one-shot STT candidate layer, no auto-commit. |
 | [speech-mic-normalization.md](work/speech-mic-normalization.md) | Implemented (needs real-mic QA): dominant-channel selection + gain/AGC in `audio.rs`. |
-| [universal-input-shell-window.md](work/universal-input-shell-window.md) | Open: retire the overlay HWND for universal input; shell-window card over the darkened scrim; go/no-go spike first. |
+| [universal-input-shell-window.md](work/universal-input-shell-window.md) | Superseded by [osk-keyboard-removal.md](work/osk-keyboard-removal.md); keyboard implementation archived on `feature/onscreen-keyboard`. |
+| [osk-keyboard-removal.md](work/osk-keyboard-removal.md) | Open: retire the OSK keyboard grid, keep STT dictation; archive branch first, strip `browser/main` to dictation-only input. |
 | [onnx-pivot.md](work/onnx-pivot.md) | In progress: sherpa-only STT, ESDB predict lexicon, DLC re-add pending. |
 | [ui-refresh.md](work/ui-refresh.md) | In progress: remaining popup/Settings/toast restyle phases. |
 
