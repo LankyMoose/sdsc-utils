@@ -85,8 +85,8 @@ Do not grow this into a general UI toolkit until a second managed app needs it.
   is unbound on both surfaces and must not open the grid. Semantic action
   dispatch is generic (`app::actions::HostedApp`); Browser owns
   bindings/spec/enabled/invoke via `BrowserHostedActions` in `app/browser.rs`.
-- **Triangle** opens the URL editor through system data input (Browser URL host),
-  separate from page text/IME. Long URLs ellipsize at
+- **Triangle** opens the URL well for physical-keyboard editing (no
+  dictation session there), separate from page text/IME. Long URLs ellipsize at
   the end; while editing, show the draft tail (leading ellipsis) so the caret is
   visible.
 - **Cross** clicks the docked page target (exact-element click, else point
@@ -184,30 +184,20 @@ and tabs card rects interpolate on the same draw-time clock as the FLIP.
 
 Data input is a **system input method**, not Browser UI.
 `src/ui/data_input/` + `src/app/data_input.rs` own a topmost, no-activate
-overlay shared by two entry methods: controller keyboard and one-shot
-dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
+overlay for one-shot dictation. The Browser ships no keyboard/dictation
+layout/gesture/mode code.
 
-- `request_data_input(session, preset)`: `None` shows the ModeSelect chooser
-  (Keyboard first); `Some(Keyboard/Dictation)` skips it. Callers never carry
-  identity — the session trait (`DataInputSession`) is the only contract.
-- Keyboard: D-pad moves focus, Cross types the focused key; Triangle
-  backspace, Square symbols, Options enter. No Mic key: dictation is entered
-  only from the chooser (or a direct preset).
+- `request_data_input(session)` opens dictation directly for that session.
+  Callers never carry identity — the session trait (`DataInputSession`) is
+  the only contract.
 - Dictation: one-shot, explicit candidate commit, Circle discards. A field
-  commit dismisses the session (never loops back to the chooser); pre-commit
-  Circle steps back to the chooser on field flows, dismisses on direct presets.
-  Overlay cards are compact and centered (Home-like) with method icons.
-- Home Apps exposes universal Keyboard/Dictation tiles with a buffered
-  session by default: keystrokes accumulate in the on-card draft (the shell
-  takes focus, so the game pauses), OK copies + closes + auto-pastes into
-  the pre-shell app (captured when Home opened over it, usually a game),
-  and Circle/PS/Esc drop the draft. Immediate delivery is an opt-in per
-  game (R3 in-card toggle, managed in Home Settings → Text input): every
-  key is sent to the game as a real keystroke instead, OK submits + closes
-  with no auto-paste (the commit copy stays as a manual fallback), and
-  exiting leaves already-typed text in place. Quiet/automated runs and
-  non-Windows builds always buffer and never inject. No OS key injection
-  beyond immediate keystrokes and the paste chord.
+  commit dismisses the session. Overlay cards are compact and centered
+  (Home-like) with method icons.
+- Home Apps exposes a universal Dictation tile (no Keyboard tile): the
+  committed candidate is copied + auto-pasted into the pre-shell app
+  (captured when Home opened over it, usually a game), and Circle/PS/Esc
+  drop the draft. Quiet/automated runs and non-Windows builds never inject.
+  No OS key injection beyond the paste chord.
 - Dictation installs from its own Home tile app menu (Triangle → Install /
   Cancel / Uninstall / Update / Info), not from Home Settings: one Install
   action runs two steps (engine runtime, then speech model) with step-labeled
@@ -217,40 +207,19 @@ dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
   A ready Dictation tile launches the overlay; a missing one opens the menu.
   The sherpa STT backend is feature-gated (`speech`, default-on): slim builds
   keep install/manage UI, but recognition reports unavailability.
-- The keyboard card is buffer + suggestions + grid with no header row.
-  Keys sit on a normalized 12-column grid (Esc + letters + Bksp on row one,
-  Shift + letters + `,` + Enter on row two, centered `z…!` on row three,
-  `&123` + wide Space + `<` `>` on the bottom; symbols mirror with digits
-  and `!…+` / `;…/` rows) with Lucide center icons and pad-binding badges
-  on the action keys — no superscript digits. A slim universal-only footer
-  carries the delivery mode chip + R3 flip hint. The
-  overlay caret inserts/deletes at position (L1/R1 move it). Universal
-  sessions label the confirm key **OK**
-  (copy + close with a restorable clipboard fallback); field
-  sessions keep **Enter**. Delivery is per app (`OskDelivery`,
-  `domain/osk.rs`): universal defaults to Buffered — type into the buffer,
-  OK commits (copy + auto-paste), Circle/PS/Esc drop the draft — with an
-  Immediate opt-in per game (R3 toggle): every key is sent to the game as
-  a real keystroke (`SendInput` Unicode/VK, first key restores the game to
-  the foreground), OK submits (sends Return) + closes with no auto-paste
-  (the commit copy stays as a manual fallback), and exits leave typed text
-  in place. Flipping buffered→immediate parks the draft as a pinned
-  suggestion chip (typing discards it, flipping back restores it);
-  immediate mode omits the buffer row (the game is the display). Browser
-  hosts stay Immediate (live edits); Launcher stays Buffered
-  (draft + confirm). Quiet/automated runs and non-Windows always buffer
-  and never inject OS input (headless QA keeps proving the buffer/trace
-  contract). PS on a bare desktop parks the
-  session instead of closing it; the next PS resumes it verbatim with
-  topmost re-asserted (`data_input.suspend/resume`).
-  A background page losing focus closes field
-  sessions only — universal sessions survive (`page_blur` guard).
+- The dictation card is compact and centered (no keyboard grid, no chooser,
+  no suggestions, no per-app delivery): hypothesis/status rows plus an
+  explicit candidate-commit action. Commits use the legacy copy + auto-paste
+  path only — no `SendInput`. Circle/PS/Esc drop the unconfirmed candidate.
+  A background page losing focus closes field sessions only — universal
+  sessions survive (`page_blur` guard).
 - DLC transfer plumbing (throttled download, SHA-256 verify, zip/tar.bz2
   extract, progress/error types) is shared in `src/dlc/`; engine
   (`src/browser/engine_install.rs`) and speech (`src/speech/install.rs`) keep
   only manifests, validation, versioned stores, and orchestration.
-- Cross on a page text field requests the page host via the chooser;
-  Triangle in the URL well requests the URL host the same way. Page-load
+- Cross on a page text field requests the page host directly (dictation);
+  Triangle in the URL well opens it for physical-keyboard editing instead
+  (no dictation session there) — a second Triangle commits. Page-load
   autofocus and programmatic focus never open it.
 - Real mouse/keyboard/IME/touch closes it; the key that closes it is handed to
   the focused host (Escape consumed). A mouse/pad/Home close cancels URL
@@ -259,20 +228,20 @@ dictation. The Browser ships no keyboard/dictation layout/gesture/mode code.
   `NavBank`; the app only gets discrete move messages plus immediate taps. A
   resting pad does not repaint the overlay.
 - Data input emits semantic output only and delegates to a consumer-provided
-  `DataInputSession` (`src/app/data_input.rs`). Browser and Launcher own
-  their session impls and close/handoff policy.
+  `DataInputSession` (`src/app/data_input.rs`). The Browser page and the
+  universal session own their impls and close/handoff policy; Launcher
+  manual-add fields are physical-keyboard-only and own no session.
 - Sessions carry a `DataInputContext` (field kind + STT hotwords) supplied at
-  open. The Browser URL host passes spoken-domain hotwords from session
-  history; page text stays plain. Hotwords bias on-device sherpa recognition
+  open. Page text stays plain. Hotwords bias on-device sherpa recognition
   only — nothing leaves the machine.
 - Word-complete suggestions (`src/predict/`, ESDB lexicon + game-title
-  overlay) render above the keyboard grid; selection/commit rules live in
-  [navigation.md](navigation.md). No auto-insert, no trailing space.
+  overlay) stay as a module for the planned URL-bar history autocomplete;
+  no suggestion strip renders on the dictation card. No auto-insert, no
+  trailing space.
 - Do not make keys mouse-clickable. `osk.*` trace names and the
   `osk-shot-*.png` / `osk.screenshot` / `osk.open` QA strings are wire-stable
   for the existing scripts; new events use the `data_input.*` prefix
-  (`data_input.delivery.flip`, `data_input.universal.send`; `osk.open`
-  carries `delivery` + `exe`).
+  (`data_input.universal.paste`).
 
 ### Page IME
 
@@ -387,7 +356,6 @@ python scripts/qa_browser_actions.py     # Back/Forward/Reload
 python scripts/qa_browser_popup.py       # popup denial
 python scripts/qa_browser_flows.py       # search/click/back/URL/Circle
 python scripts/qa_browser_cursor.py      # D-pad flights, cursor clock
-python scripts/qa_osk_visual.py          # full-width input card + focus
 ```
 
 All are offscreen/quiet with real input locked; inspect the PNGs they print.

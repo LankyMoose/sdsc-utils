@@ -134,9 +134,7 @@ impl App {
 
     /// The safety-net pass: if the first present was lost, run the full
     /// present; otherwise re-assert the cover rect and foreground. This keeps
-    /// a missed 32ms timer from leaving the warm window offscreen. While an
-    /// immediate universal session owns the shell no-activate, the fallback
-    /// must never steal the foreground: it re-asserts cover + topmost only.
+    /// a missed 32ms timer from leaving the warm window offscreen.
     pub(crate) fn on_shell_focus_fallback(&mut self, id: window::Id) -> Task<Message> {
         if self.shell_window != Some(id)
             || self.shell_hidden
@@ -146,23 +144,6 @@ impl App {
         }
         if !self.shell_presented {
             return self.on_shell_present(id, "focus-fallback");
-        }
-        if self.universal_in_shell_session()
-            && self.data_input.state.delivery == crate::domain::osk::OskDelivery::Immediate
-        {
-            let cover = crate::ui::layout::primary_monitor_cover().unwrap_or(
-                crate::ui::layout::MonitorCover {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 1920.0,
-                    height: 1080.0,
-                },
-            );
-            crate::controller::hid::diag::diag_info(
-                "ui-diag: shell focus fallback suppressed for universal no-activate",
-            );
-            self.log_universal_foreground("focus-fallback");
-            return layout::set_shell_level(id, true).chain(layout::show_shell_at_cover(id, cover));
         }
         let cover =
             crate::ui::layout::primary_monitor_cover().unwrap_or(crate::ui::layout::MonitorCover {
@@ -286,28 +267,9 @@ impl App {
         let enter = self.start_shell_enter(mode);
         let level = self.shell_level_task(mode);
         let toast = self.shell_toast_task(mode);
-        // Immediate universal sessions show the shared shell no-activate
-        // so the game keeps the foreground. The cover + topmost band still
-        // apply; only the foreground steal is skipped. Buffered sessions
-        // take the normal foreground path (the game pauses).
-        let universal_no_activate = self.universal_in_shell_session()
-            && self.data_input.state.delivery == crate::domain::osk::OskDelivery::Immediate;
-        if universal_no_activate {
-            self.log_universal_foreground("present");
-        }
         let show = if crate::platform::debug_quiet::enabled() {
             self.shell_visibility_task(id, true)
                 .chain(layout::focus_window(id))
-        } else if universal_no_activate {
-            let cover = crate::ui::layout::primary_monitor_cover().unwrap_or(
-                crate::ui::layout::MonitorCover {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 1920.0,
-                    height: 1080.0,
-                },
-            );
-            layout::show_shell_at_cover(id, cover).chain(self.sync_toast_zorder())
         } else {
             let cover = crate::ui::layout::primary_monitor_cover().unwrap_or(
                 crate::ui::layout::MonitorCover {
@@ -748,11 +710,6 @@ impl App {
         raw: crate::browser::keys::RawKey,
     ) -> Task<Message> {
         self.haptic_pad_serial = None;
-        // In-shell universal input owns the pad; a physical keypress closes
-        // it like the overlay path does (real input dismisses the OSK).
-        if self.universal_in_shell_session() {
-            return self.close_data_input("keyboard");
-        }
         if Some(id) == self.home_window && self.home_visible {
             return self.on_home_key(raw);
         }

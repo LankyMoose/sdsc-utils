@@ -95,8 +95,6 @@ python scripts/qa_home_visual.py        # Home card, Home Settings, frozen pose
 python scripts/qa_browser_visual.py     # Browser page
 python scripts/qa_browser_grid.py       # tabs view: plus card, row, star
 python scripts/qa_browser_grid_scroll.py
-python scripts/qa_osk_visual.py
-python scripts/qa_launcher_osk.py
 python scripts/qa_idle_redraw.py --scenario osk --assert
 ```
 
@@ -180,7 +178,7 @@ remain available when the binary is built. See
 | Any Rust change | `bash scripts/ci.sh` (or fmt + clippy + test + build) |
 | UI/theme/shell | `qa_home_visual.py`, `qa_browser_visual.py`, inspect PNGs |
 | Browser tabs/grid | `qa_browser_grid.py`, `qa_browser_grid_scroll.py` |
-| Browser input/IME/OSK | `qa_browser_input.py`, `qa_browser_osk.py`, `qa_osk_visual.py` |
+| Browser input/IME | `qa_browser_input.py` |
 | Browser actions/popups | `qa_browser_actions.py`, `qa_browser_popup.py` |
 | Redraw/animation | `qa_idle_redraw.py --scenario ... --assert`, `qa_browser_cursor.py` |
 | Speech install/update | `qa_speech_install.py` (loopback qa-1 → qa-2; install-shape only, never activates) |

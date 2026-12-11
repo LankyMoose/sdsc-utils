@@ -28,7 +28,6 @@ pub const WS_THICKFRAME: isize = 0x0004_0000;
 pub const WS_EX_NOACTIVATE: isize = 0x0800_0000;
 pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNOACTIVATE: i32 = 4;
-pub const SW_SHOW: i32 = 5;
 pub const HWND_TOP: isize = 0;
 pub const HWND_TOPMOST: isize = -1;
 pub const HWND_NOTOPMOST: isize = -2;
@@ -39,11 +38,6 @@ pub const SWP_SHOWWINDOW: u32 = 0x0040;
 pub const VK_MENU: u8 = 0x12;
 pub const VK_CONTROL: u8 = 0x11;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
-/// `SendInput` keyboard type.
-pub const INPUT_KEYBOARD: u32 = 1;
-/// `KEYBDINPUT` flag: `w_scan` is a UTF-16 code unit, not a scancode.
-pub const KEYEVENTF_UNICODE: u32 = 0x0004;
-pub const KEYEVENTF_SCANCODE: u32 = 0x0008;
 pub const VK_BACK: u8 = 0x08;
 pub const VK_RETURN: u8 = 0x0D;
 pub const VK_LEFT: u8 = 0x25;
@@ -104,103 +98,6 @@ pub struct Message {
     pub pt: Point,
 }
 
-/// `KEYBDINPUT` for [`SendInput`]: a virtual-key or UTF-16 code-unit press.
-#[derive(Clone, Copy, Default)]
-#[repr(C)]
-pub struct KeybdInput {
-    pub w_vk: u16,
-    pub w_scan: u16,
-    pub dw_flags: u32,
-    pub time: u32,
-    pub dw_extra_info: usize,
-}
-
-/// `INPUT` union for [`SendInput`]. The pad rounds the union to the 32-byte
-/// Win32 size so multi-entry strides (and `cbSize`) are exact on 64-bit.
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub union SendInputUnion {
-    pub ki: KeybdInput,
-    pub _pad: [u64; 4],
-}
-
-/// `INPUT` for [`SendInput`]: 40 bytes on 64-bit (type + align + 32 union).
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct SendInputEntry {
-    pub type_: u32,
-    pub _align: u32,
-    pub u: SendInputUnion,
-}
-
-impl SendInputEntry {
-    /// Down/up pair emitting one UTF-16 code unit as a Unicode keystroke.
-    /// Union construction is a plain write (`ki` is the only member ever
-    /// read back, by Win32 itself), so no `unsafe` is needed here.
-    pub fn unicode_pair(unit: u16) -> [Self; 2] {
-        [
-            Self {
-                type_: INPUT_KEYBOARD,
-                _align: 0,
-                u: SendInputUnion {
-                    ki: KeybdInput {
-                        w_vk: 0,
-                        w_scan: unit,
-                        dw_flags: KEYEVENTF_UNICODE,
-                        time: 0,
-                        dw_extra_info: 0,
-                    },
-                },
-            },
-            Self {
-                type_: INPUT_KEYBOARD,
-                _align: 0,
-                u: SendInputUnion {
-                    ki: KeybdInput {
-                        w_vk: 0,
-                        w_scan: unit,
-                        dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                        time: 0,
-                        dw_extra_info: 0,
-                    },
-                },
-            },
-        ]
-    }
-
-    /// Down/up pair for a virtual key (Backspace/Enter/arrows).
-    pub fn vk_pair(vk: u8) -> [Self; 2] {
-        [
-            Self {
-                type_: INPUT_KEYBOARD,
-                _align: 0,
-                u: SendInputUnion {
-                    ki: KeybdInput {
-                        w_vk: vk as u16,
-                        w_scan: 0,
-                        dw_flags: 0,
-                        time: 0,
-                        dw_extra_info: 0,
-                    },
-                },
-            },
-            Self {
-                type_: INPUT_KEYBOARD,
-                _align: 0,
-                u: SendInputUnion {
-                    ki: KeybdInput {
-                        w_vk: vk as u16,
-                        w_scan: 0,
-                        dw_flags: KEYEVENTF_KEYUP,
-                        time: 0,
-                        dw_extra_info: 0,
-                    },
-                },
-            },
-        ]
-    }
-}
-
 /// Posts `WM_QUIT` to the hotkey worker when the awaiting future is dropped.
 pub struct ThreadQuitGuard(pub u32);
 
@@ -234,27 +131,6 @@ pub unsafe fn apply_noactivate_exstyle(hwnd: isize, topmost: bool) {
         let _ = SetWindowPos(
             hwnd,
             after,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
-    }
-}
-
-/// Clear the non-activating style so the window can take focus (buffered
-/// overlay presentation steals focus so the game pauses).
-///
-/// # Safety
-/// `hwnd` must be a valid Win32 window handle owned by this process.
-pub unsafe fn clear_noactivate_exstyle(hwnd: isize) {
-    unsafe {
-        let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, style & !WS_EX_NOACTIVATE);
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
             0,
             0,
             0,
@@ -337,7 +213,6 @@ unsafe extern "system" {
         flags: u32,
     ) -> i32;
     pub fn RedrawWindow(hwnd: isize, rect: *const Rect, region: isize, flags: u32) -> i32;
-    pub fn SendInput(c_inputs: u32, p_inputs: *mut SendInputEntry, cb_size: i32) -> u32;
     pub fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
     pub fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
     pub fn QueryFullProcessImageNameW(
@@ -611,16 +486,6 @@ mod relocate_tests {
             r(1920, 0, 2200, 500),
             &monitors
         ));
-    }
-
-    /// `SendInput` validates `cbSize` against the real `INPUT` layout, so a
-    /// wrong struct size silently injects nothing. Pin the 64-bit layout
-    /// (`KEYBDINPUT` is 24 with alignment padding; `INPUT` is 40).
-    #[cfg(target_pointer_width = "64")]
-    #[test]
-    fn send_input_entry_matches_win32_input_layout() {
-        assert_eq!(std::mem::size_of::<KeybdInput>(), 24);
-        assert_eq!(std::mem::size_of::<SendInputEntry>(), 40);
     }
 }
 

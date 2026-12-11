@@ -1,9 +1,9 @@
 //! Dictation entry: one-shot speech-to-text with explicit candidate choice.
 //!
-//! One half of the system data-input overlay (the other half is the controller
-//! keyboard). Dictation runs until the backend finalizes an utterance, then
-//! presents ranked candidates; the user commits one explicitly or discards.
-//! There is no auto-commit and no typing while listening.
+//! The system data-input overlay. Dictation runs until the backend finalizes
+//! an utterance, then presents ranked candidates; the user commits one
+//! explicitly or discards. There is no auto-commit and no typing while
+//! listening.
 
 use super::{Dir, candidate_row_style};
 use crate::ui::theme;

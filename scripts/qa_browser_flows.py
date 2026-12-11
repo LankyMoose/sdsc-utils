@@ -339,8 +339,9 @@ def build_plan(session: Path) -> tuple[list[dict[str, object]], list[dict[str, o
         "results",
         True,
     )
-    # A hardware key closes the system keyboard and hands the character back
-    # to the URL draft; the rest of the URL is typed with real-key semantics.
+    # A hardware key hands the character back to the URL draft with real-key
+    # semantics (no dictation overlay opens on Triangle anymore); the rest
+    # of the URL is typed the same way. Then Enter commits.
     steps.append(action("key", {"key": manual_url[0]}))
     steps.append(action("text", {"text": manual_url[1:]}))
     shot(

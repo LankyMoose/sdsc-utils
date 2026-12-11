@@ -83,40 +83,19 @@ Preserve `NavBank` feel unless a deliberate tuning change is requested:
 | Browser tabs | Tab row (plus + tabs), bookmark strip | Horizontal row + bookmark list; Down/Up are graph edges. |
 | Browser bookmark strip | Bookmarks | Triangle removes; opening creates a new tab. |
 | Launcher | Games strip, selector menus, settings drawer | Games strip keeps linear skip/scroll; selectors use `NavList`. |
-| Data input | ModeSelect chooser, key grid + suggestion strip, dictation rows | Pull-model `DataInputSurface` + `DataInputSlot`; menu profile. See below. |
+| Data input | Dictation rows (status, hypothesis, commit) | Pull-model `DataInputSurface` + `DataInputSlot`; menu profile. See below. |
 | Settings/Configure | Mouse/keyboard only | No pad navigation in the current contract. |
 
-### Data-input text field, suggestion strip, and chooser
+### Dictation rows
 
-The keyboard card shows the committed buffer in a text field above the
-suggestion strip (typed context with a `<` `>` caret, placeholder when
-empty), then a normalized 12-column key grid with no header row and no
-superscript digits. Alpha row one is `Esc | q w e r t y u i o p | Bksp`;
-row two is `Shift | a s d f g h j k l , | Enter`; row three centers
-`z x c v b n m . ? !`; the bottom row is `&123 | Space | < | >`. Symbol
-row one is `Esc | 1 2 3 4 5 6 7 8 9 0 | Bksp`; row two is
-`! @ # $ ^ & _ - = + | Enter` (leading gap); row three centers
-`; : ( ) ' " < > * /`; the bottom row matches alpha. Special keys show a
-Lucide center icon (delete, arrow-big-up-dash, menu) with the pad binding
-as a top-right badge: ○ Esc, □ Bksp, L3 Shift, ≡/Options Enter, L2 layer,
-△ Space, L1/R1 caret. There is no footer hint row. Shift (L3 or the key)
-arms one-shot caps for the next typed letter, then clears; field and
-universal sessions behave the same. The overlay caret inserts/deletes at
-position; L1/R1 and the on-screen `<` `>` keys move it (CEF page fields
-mirror with ArrowLeft/Right). Universal sessions label the Enter key
-**OK** (copy + close + auto-paste); field sessions keep **Enter** (submit
-to the host). OK is the only universal commit path: Circle, Esc, PS,
-and physical keys dismiss and drop the draft (dictation cancel discards
-only the unconfirmed candidate, as in field flows). A background
-page losing focus never dismisses a universal
-session (`page_blur` guard); field flows still close on blur.
+The dictation card shows status/hypothesis rows plus an explicit
+candidate-commit action — no keyboard grid, no suggestion strip, no chooser.
+**Cross** commits the candidate through the normal text path
+(`osk.dictation.commit`, wire-stable trace name); **Circle** discards the
+unconfirmed candidate. No auto-insert, no trailing space.
 
-Word-complete suggestions (`src/predict/`: ESDB lexicon + recency-ordered game-title overlay) render above the QWERTY grid while the trailing word has completions. Same clamp-only, cue-on-accept rules as every list.
-
-- **Up** from the top grid row enters the strip (nearest cell); **Left/Right** move with clamp-only bounds (silent at the ends); **Down** returns to the grid; **Up** while in the strip is a silent no-op.
-- **Cross** inserts only the completion remainder through the normal text path (`osk.predict.commit`, wire-stable trace name); **Circle** steps back to the ModeSelect chooser on field flows and dismisses (draft dropped) on universal flows. No auto-insert, no trailing space; the strip hides when the word is complete.
-- Rejected/no-op moves are silent; accepted moves and the commit own exactly one cue each. `osk.predict.suggest` traces only when suggestions exist.
-- ModeSelect moves (Up/Down between Keyboard/Dictation) and activation (Cross) follow the same one-cue rule; Left/Right are silent no-ops.
+- Rejected/no-op moves are silent; accepted moves and the commit own exactly
+  one cue each. `osk.stt.*` traces only while recognition runs.
 
 ## Cue ownership
 

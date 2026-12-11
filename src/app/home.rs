@@ -829,15 +829,7 @@ impl App {
                     self.close_home()
                 }
             }
-            HomeMessage::Backdrop => {
-                // Spike: a backdrop click outside the in-shell card is PS.
-                // Suspend the universal session verbatim instead of dropping
-                // the draft via the normal Home dismiss path.
-                if self.universal_in_shell_session() {
-                    return self.suspend_universal_data_input();
-                }
-                self.screen_toggle("backdrop")
-            }
+            HomeMessage::Backdrop => self.screen_toggle("backdrop"),
         }
     }
 
@@ -920,8 +912,6 @@ impl App {
             self.session.prefs.ui_haptics_strength,
             self.install_policy.limit(),
             self.session.prefs.home_auto_open,
-            self.session.prefs.universal_input_default,
-            self.session.prefs.universal_input_apps.len(),
         );
         self.home_state.show_all_controllers = self.session.prefs.show_all_controllers;
         self.home_state.download_cap_available = !crate::platform::packaged::is_packaged();
@@ -954,14 +944,11 @@ impl App {
     }
 
     /// Confirm the focused Home settings row. Selectors open their dropdown;
-    /// toggles flip; sliders take a coarse step. The overrides row clears
-    /// every per-app delivery choice (R3 can re-add them one game at a time).
+    /// toggles flip; sliders take a coarse step.
     fn home_settings_confirm(&mut self) -> Task<Message> {
         let row = self.home_state.settings_focus;
         match row {
-            home_view::SETTINGS_AUTO_OPEN
-            | home_view::SETTINGS_DOWNLOAD
-            | home_view::SETTINGS_TEXT_INPUT => {
+            home_view::SETTINGS_AUTO_OPEN | home_view::SETTINGS_DOWNLOAD => {
                 self.play_home_settings_cue(row, UiSoundKind::Action);
                 self.home_state.open_settings_menu(row);
                 Task::none()
@@ -994,18 +981,6 @@ impl App {
                 self.sync_home_settings();
                 task
             }
-            home_view::SETTINGS_INPUT_OVERRIDES => {
-                if self.session.prefs.universal_input_apps.is_empty() {
-                    return Task::none();
-                }
-                self.session.prefs.clear_app_osk_overrides();
-                self.save_prefs();
-                self.apply_action_outcome(ActionOutcome::Accepted {
-                    cue: NavCue::Action,
-                });
-                self.sync_home_settings();
-                Task::none()
-            }
             _ => Task::none(),
         }
     }
@@ -1028,12 +1003,6 @@ impl App {
             }
             home_view::HomeSettingChoice::DownloadLimit(limit) => {
                 self.apply_install_download_limit(limit);
-                Task::none()
-            }
-            home_view::HomeSettingChoice::InputDelivery(mode) => {
-                self.session.prefs.universal_input_default = mode;
-                self.save_prefs();
-                self.sync_home_settings();
                 Task::none()
             }
         }
@@ -1081,10 +1050,7 @@ impl App {
                 self.play_home_settings_cue(row, UiSoundKind::Nav);
                 self.apply_ui_haptics_strength(next)
             }
-            home_view::SETTINGS_AUTO_OPEN
-            | home_view::SETTINGS_DOWNLOAD
-            | home_view::SETTINGS_TEXT_INPUT
-            | home_view::SETTINGS_INPUT_OVERRIDES => return Task::none(),
+            home_view::SETTINGS_AUTO_OPEN | home_view::SETTINGS_DOWNLOAD => return Task::none(),
             _ => return Task::none(),
         };
         self.sync_home_settings();
@@ -1138,28 +1104,6 @@ impl App {
                 self.browser.start_in_grid = true;
                 Task::batch([self.close_home(), self.open_browser_window()])
             }
-            home_view::HomeTile::Keyboard => {
-                // Universal keyboard: no shell app owns the text, so Home
-                // dismisses to the desktop and the topmost overlay floats
-                // above whatever (usually a game) holds focus. The committed
-                // draft is buffered, focus is restored, and the text pastes.
-                // In-shell spike: keep the shared shell + backdrop up across
-                // the Home->input swap instead of hiding to the desktop.
-                crate::controller::hid::diag::diag_info("ui-diag: home launch Keyboard");
-                self.apply_action_outcome(ActionOutcome::Accepted {
-                    cue: NavCue::Action,
-                });
-                if crate::app::data_input::universal_in_shell_enabled() {
-                    self.shell_opening = true;
-                }
-                Task::batch([
-                    self.close_home(),
-                    self.request_data_input(
-                        Box::new(crate::app::data_input::UniversalDataInputSession::new()),
-                        Some(crate::ui::data_input::DataInputMethod::Keyboard),
-                    ),
-                ])
-            }
             home_view::HomeTile::Dictation => {
                 // Dictation without both install steps opens the install
                 // manager (same treatment as the Browser tile without an
@@ -1178,15 +1122,11 @@ impl App {
                 self.apply_action_outcome(ActionOutcome::Accepted {
                     cue: NavCue::Action,
                 });
-                if crate::app::data_input::universal_in_shell_enabled() {
-                    self.shell_opening = true;
-                }
                 Task::batch([
                     self.close_home(),
-                    self.request_data_input(
-                        Box::new(crate::app::data_input::UniversalDataInputSession::new()),
-                        Some(crate::ui::data_input::DataInputMethod::Dictation),
-                    ),
+                    self.request_data_input(Box::new(
+                        crate::app::data_input::UniversalDataInputSession::new(),
+                    )),
                 ])
             }
         }

@@ -3,7 +3,6 @@
 use crate::controller::dualsense::battery::LOW_BATTERY_PERCENT;
 use crate::domain::color::BatterySpectrum;
 use crate::domain::gesture::{GestureControl, default_gesture};
-use crate::domain::osk::OskDelivery;
 use crate::platform::app_log;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -384,58 +383,6 @@ pub struct Prefs {
     pub perf_vsync: bool,
     #[serde(default)]
     pub extra_steam_paths: Vec<std::path::PathBuf>,
-    /// Default OSK delivery for universal sessions (default buffered:
-    /// type into the card, commit explicitly). Immediate sends every key
-    /// to the pre-shell app live.
-    #[serde(default)]
-    pub universal_input_default: OskDelivery,
-    /// Per-app OSK delivery overrides, keyed by lowercase exe basename
-    /// (e.g. `"eldenring.exe"`), most-recent-first, capped. Set from the
-    /// in-card R3 toggle; managed in Home Settings → Text input.
-    #[serde(default)]
-    pub universal_input_apps: Vec<AppInputOverride>,
-}
-
-/// One per-app OSK delivery override. See [`Prefs::universal_input_apps`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppInputOverride {
-    /// Lowercase exe basename the override applies to.
-    pub exe: String,
-    pub mode: OskDelivery,
-}
-
-/// Cap for [`Prefs::universal_input_apps`]: keeps prefs small while the R3
-/// toggle accumulates games. Most-recent-first; overflow drops the tail.
-pub const MAX_OSK_APP_OVERRIDES: usize = 64;
-
-impl Prefs {
-    /// Effective universal delivery for `exe` (lowercase basename, if the
-    /// foreground app could be resolved): per-app override, else the global
-    /// default.
-    pub fn resolve_osk_delivery(&self, exe: Option<&str>) -> OskDelivery {
-        exe.and_then(|exe| {
-            self.universal_input_apps
-                .iter()
-                .find(|entry| entry.exe == exe)
-                .map(|entry| entry.mode)
-        })
-        .unwrap_or(self.universal_input_default)
-    }
-
-    /// Record a per-app override (R3 toggle / Settings). Normalizes the key,
-    /// dedupes, moves it to the front, and caps the list.
-    pub fn set_app_osk_delivery(&mut self, exe: &str, mode: OskDelivery) {
-        let key = exe.to_ascii_lowercase();
-        self.universal_input_apps.retain(|entry| entry.exe != key);
-        self.universal_input_apps
-            .insert(0, AppInputOverride { exe: key, mode });
-        self.universal_input_apps.truncate(MAX_OSK_APP_OVERRIDES);
-    }
-
-    /// Drop every per-app override (Home Settings → Text input).
-    pub fn clear_app_osk_overrides(&mut self) {
-        self.universal_input_apps.clear();
-    }
 }
 
 fn default_true() -> bool {
@@ -660,8 +607,6 @@ impl Default for Prefs {
             perf_antialiasing: true,
             perf_vsync: true,
             extra_steam_paths: Vec::new(),
-            universal_input_default: OskDelivery::default(),
-            universal_input_apps: Vec::new(),
         }
     }
 }
@@ -1254,49 +1199,5 @@ mod tests {
         assert!(renderer_restart_needed(false, true, true, true));
         assert!(renderer_restart_needed(true, false, true, true));
         assert!(renderer_restart_needed(false, false, true, true));
-    }
-
-    #[test]
-    fn osk_delivery_defaults_to_buffered() {
-        let prefs: Prefs = serde_json::from_str("{}").unwrap();
-        assert_eq!(prefs.universal_input_default, OskDelivery::Buffered);
-        assert!(prefs.universal_input_apps.is_empty());
-        assert_eq!(prefs.resolve_osk_delivery(None), OskDelivery::Buffered);
-        assert_eq!(
-            prefs.resolve_osk_delivery(Some("eldenring.exe")),
-            OskDelivery::Buffered
-        );
-    }
-
-    #[test]
-    fn osk_delivery_overrides_resolve_and_persist() {
-        let mut prefs = Prefs::default();
-        prefs.set_app_osk_delivery("EldenRing.EXE", OskDelivery::Immediate);
-        assert_eq!(
-            prefs.resolve_osk_delivery(Some("eldenring.exe")),
-            OskDelivery::Immediate
-        );
-        assert_eq!(
-            prefs.resolve_osk_delivery(Some("other.exe")),
-            OskDelivery::Buffered
-        );
-        // Re-setting moves the entry to the front without duplicating.
-        prefs.set_app_osk_delivery("other.exe", OskDelivery::Buffered);
-        prefs.set_app_osk_delivery("eldenring.exe", OskDelivery::Buffered);
-        assert_eq!(prefs.universal_input_apps.len(), 2);
-        assert_eq!(prefs.universal_input_apps[0].exe, "eldenring.exe");
-        assert_eq!(
-            prefs.resolve_osk_delivery(Some("eldenring.exe")),
-            OskDelivery::Buffered
-        );
-        let encoded = serde_json::to_string(&prefs).unwrap();
-        let decoded: Prefs = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded.universal_input_apps, prefs.universal_input_apps);
-        prefs.clear_app_osk_overrides();
-        assert!(prefs.universal_input_apps.is_empty());
-        assert_eq!(
-            prefs.resolve_osk_delivery(Some("eldenring.exe")),
-            OskDelivery::Buffered
-        );
     }
 }

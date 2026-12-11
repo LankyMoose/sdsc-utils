@@ -796,7 +796,7 @@ impl App {
             // Data-input uses the shared D-pad replay path; there is no
             // split-stick/trigger surface to synthesize.
             #[cfg(debug_assertions)]
-            "osk.open" => self.request_data_input(Box::new(BrowserPageDataInputSession), None),
+            "osk.open" => self.request_data_input(Box::new(BrowserPageDataInputSession)),
             #[cfg(debug_assertions)]
             "osk.close" => self.close_data_input("replay"),
             #[cfg(debug_assertions)]
@@ -967,21 +967,15 @@ impl App {
             #[cfg(debug_assertions)]
             "osk.screenshot" => {
                 // Same settle delay as the Browser shot. Data input is a separate
-                // window: capture it directly so transparent regions and both
-                // keyboard halves are visible to pixel QA. The action name is
-                // wire-stable for `qa_osk_visual.py`. The shell spike captures
-                // the shared shell window instead (no overlay HWND there).
+                // window: capture it directly so transparent regions are visible
+                // to pixel QA. The action name is wire-stable for the speech QA
+                // scripts.
                 self.replay_capture_pending = self.replay_capture_pending.saturating_add(1);
-                let invalidate = if self.universal_in_shell_session() {
-                    self.shell_window
-                        .map(crate::ui::layout::invalidate_window)
-                        .unwrap_or_else(Task::none)
-                } else {
-                    self.data_input
-                        .window
-                        .map(crate::ui::layout::invalidate_window)
-                        .unwrap_or_else(Task::none)
-                };
+                let invalidate = self
+                    .data_input
+                    .window
+                    .map(crate::ui::layout::invalidate_window)
+                    .unwrap_or_else(Task::none);
                 invalidate.chain(Task::perform(
                     crate::app::delay(std::time::Duration::from_millis(250)),
                     |()| Message::DataInputCapture,

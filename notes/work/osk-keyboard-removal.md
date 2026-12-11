@@ -1,6 +1,6 @@
 # Work order: retire the OSK keyboard, keep STT dictation
 
-**Status:** open · **Last verified:** 2026-12-11
+**Status:** landed · **Last verified:** 2026-12-11
 **When to read:** removing the controller keyboard grid from system data
 input, changing what the overlay shows, or touching dictation entry points.
 **Contracts:** [browser.md](../agent/browser.md) (system data input),
@@ -85,9 +85,10 @@ branch, strip `browser/main` to dictation-only input, ship the browser.
 - **Overlay stays legacy no-activate for dictation.** The
   buffered-activates change was keyboard-motivated; not carried over.
 - **Field entry: direct-dictation for the Browser page only.** URL
-  Triangle becomes a no-op (reserved); Launcher manual-add fields become
-  physical-keyboard-only until a future input method (known gap — verify
-  physical typing reaches the modal fields during implementation).
+  Triangle opens the well for physical-keyboard editing (no dictation
+  session there; second Triangle commits); Launcher manual-add fields are
+  physical-keyboard-only via the modal `ManualAddTitle`/`ManualAddArgs`
+  hardware-key path until a future input method.
 - **Dismiss policy: dictation keeps every legacy path byte-for-byte**
   (mouse/keyboard/IME closes stay). The prior dismiss-removal plan died
   with the keyboard; nothing asserts otherwise after the QA deletions.

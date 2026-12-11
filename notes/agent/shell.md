@@ -1,6 +1,6 @@
 # Shell, Home, and Launcher — current contract
 
-**Status:** current · **Last verified:** 2026-12-09 (Home Keyboard/Dictation tiles, pre-shell foreground)
+**Status:** current · **Last verified:** 2026-12-11 (Home Dictation tile, pre-shell foreground)
 **When to read:** changing the shared fullscreen window, PS/Circle screen
 behavior, Home, Launcher, focus recovery, the shell cursor, the backdrop, toast
 hosting, screen transitions, or shell-level raw-key routing.
@@ -55,12 +55,12 @@ Home is the PS hub and app switcher. It is a full-screen peer of Launcher and
 Browser, not an overlay on top of them.
 
 - The card is compact and icon-first: branding header, Launcher/Browser/
-  Keyboard/Dictation tiles, and action hints. The controllers live in the right-hand dock. The Browser
+  Dictation tiles, and action hints. The controllers live in the right-hand dock. The Browser
   tile stays visible; a missing engine shows an inline Install state, and
   Triangle opens its actions/Info popup. The Dictation tile mirrors the
   Browser tile exactly when its DLC is missing: dimmed tile + download
   badge, `Install` first in its menu, `Not installed` status (`tile_dimmed`
-  covers both; Keyboard is the only always-live tile). Circle/Esc on the
+  covers both). Circle/Esc on the
   info view steps back to the app's action menu with Info refocused
   (Cross is inert there); menu and info entry/exit each own exactly one
   Action cue.
@@ -80,9 +80,8 @@ Browser, not an overlay on top of them.
   the sole live controller. See
   [toast-troubleshooting.md](../reference/toast-troubleshooting.md).
 - **Pre-shell foreground:** when Home opens over a hidden shell, the current
-  foreground HWND is remembered. Universal commits restore it and auto-paste
-  (legacy quiet path); immediate universal input restores it per keystroke
-  instead and types directly. If no shell/overlay owns the screen the paste
+  foreground HWND is remembered. Universal dictation commits restore it and
+  auto-paste. If no shell/overlay owns the screen the paste
   is skipped and the clipboard stays available for a manual paste.
 - Home is controller/keyboard only. Clicking the backdrop acts like Circle.
 

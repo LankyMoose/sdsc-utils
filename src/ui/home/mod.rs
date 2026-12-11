@@ -16,7 +16,6 @@ use crate::controller::model::Serial;
 use crate::domain::navigation::{
     ActionOutcome, MoveOutcome, NavAxis, NavDir, NavDispatcher, NavList, NavSurface,
 };
-use crate::domain::osk::{OSK_DELIVERY_MODES, OskDelivery};
 use crate::persist::prefs::{AUTO_OPEN_MODES, HomeAutoOpen};
 use crate::ui::face::{
     FaceButton, RingStyle, action_cluster_spaced, face_glyph, hint_text_capsule, hold_hint,
@@ -259,17 +258,11 @@ fn gate_movement(panel: PanelVisual, reduced: bool) -> PanelVisual {
 pub enum HomeTile {
     Launcher,
     Browser,
-    Keyboard,
     Dictation,
 }
 
 /// Visible tiles, left to right.
-pub const TILES: [HomeTile; 4] = [
-    HomeTile::Launcher,
-    HomeTile::Browser,
-    HomeTile::Keyboard,
-    HomeTile::Dictation,
-];
+pub const TILES: [HomeTile; 3] = [HomeTile::Launcher, HomeTile::Browser, HomeTile::Dictation];
 
 /// Which row owns the pad highlight on the main Home.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -463,17 +456,13 @@ impl AppAction {
 /// every standalone install, not a Browser-specific option. Auto open is Home
 /// policy too, so it lives here rather than in the Launcher drawer. Speech
 /// dictation installs from the Dictation tile's app menu, not from settings.
-/// Text input owns the universal OSK default; per-app R3 choices are managed
-/// (cleared) here and shown as a count.
-pub const SETTINGS_ROWS: [&str; 8] = [
+pub const SETTINGS_ROWS: [&str; 6] = [
     "Auto open",
     "UI sounds",
     "Volume",
     "Controller haptics",
     "Strength",
     "Download speed",
-    "Text input",
-    "Input overrides",
 ];
 
 /// Settings row indices used by the view and the App's apply path.
@@ -483,15 +472,12 @@ pub const SETTINGS_VOLUME: usize = 2;
 pub const SETTINGS_HAPTICS: usize = 3;
 pub const SETTINGS_STRENGTH: usize = 4;
 pub const SETTINGS_DOWNLOAD: usize = 5;
-pub const SETTINGS_TEXT_INPUT: usize = 6;
-pub const SETTINGS_INPUT_OVERRIDES: usize = 7;
 
 /// A committed dropdown choice. Kept pure so the App owns applying prefs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeSettingChoice {
     AutoOpen(HomeAutoOpen),
     DownloadLimit(u32),
-    InputDelivery(OskDelivery),
 }
 
 /// Active Identify ring flash for one controller card.
@@ -616,13 +602,6 @@ pub struct State {
     pub haptics_enabled: bool,
     pub haptics_strength: u8,
     pub download_limit_kbps: u32,
-    /// Universal OSK default delivery (Buffered type-then-commit, Immediate
-    /// live keystrokes). Set from prefs; the in-card R3 toggle persists
-    /// per-app overrides instead of touching this.
-    pub osk_default: OskDelivery,
-    /// Count of per-app OSK delivery overrides (R3 choices). The overrides
-    /// row shows this and offers a clear-all confirm.
-    pub osk_override_count: usize,
     /// Include remembered-disconnected controllers in the strip.
     pub show_all_controllers: bool,
     /// False in packaged builds: the Store owns engine downloads/updates, so
@@ -698,8 +677,6 @@ impl Default for State {
             haptics_enabled: true,
             haptics_strength: 60,
             download_limit_kbps: 0,
-            osk_default: OskDelivery::Buffered,
-            osk_override_count: 0,
             show_all_controllers: false,
             download_cap_available: true,
         }
@@ -1054,7 +1031,7 @@ impl State {
         match tile {
             HomeTile::Launcher => self.launcher_enabled,
             HomeTile::Browser => true,
-            HomeTile::Keyboard | HomeTile::Dictation => true,
+            HomeTile::Dictation => true,
         }
     }
 
@@ -1139,20 +1116,13 @@ impl State {
             SETTINGS_VOLUME => self.sound_enabled,
             SETTINGS_STRENGTH => self.haptics_enabled,
             SETTINGS_DOWNLOAD => self.download_cap_available,
-            SETTINGS_AUTO_OPEN
-            | SETTINGS_SOUNDS
-            | SETTINGS_HAPTICS
-            | SETTINGS_TEXT_INPUT
-            | SETTINGS_INPUT_OVERRIDES => true,
+            SETTINGS_AUTO_OPEN | SETTINGS_SOUNDS | SETTINGS_HAPTICS => true,
             _ => false,
         }
     }
 
     pub fn settings_is_selector(row: usize) -> bool {
-        matches!(
-            row,
-            SETTINGS_AUTO_OPEN | SETTINGS_DOWNLOAD | SETTINGS_TEXT_INPUT
-        )
+        matches!(row, SETTINGS_AUTO_OPEN | SETTINGS_DOWNLOAD)
     }
 
     pub fn clamp_settings_focus(&mut self) {
@@ -1207,22 +1177,6 @@ impl State {
             SETTINGS_HAPTICS => (if self.haptics_enabled { "On" } else { "Off" }).to_string(),
             SETTINGS_STRENGTH => format!("{}%", self.haptics_strength),
             SETTINGS_DOWNLOAD => download_limit_label(self.download_limit_kbps),
-            SETTINGS_TEXT_INPUT => self.osk_default.label().to_string(),
-            SETTINGS_INPUT_OVERRIDES => {
-                if self.osk_override_count == 0 {
-                    "None".to_string()
-                } else {
-                    format!(
-                        "{} app{}",
-                        self.osk_override_count,
-                        if self.osk_override_count == 1 {
-                            ""
-                        } else {
-                            "s"
-                        }
-                    )
-                }
-            }
             _ => String::new(),
         }
     }
@@ -1252,7 +1206,6 @@ impl State {
         .is_some();
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn set_settings(
         &mut self,
         sounds: bool,
@@ -1261,8 +1214,6 @@ impl State {
         haptics_strength: u8,
         download_limit_kbps: u32,
         home_auto_open: HomeAutoOpen,
-        osk_default: OskDelivery,
-        osk_override_count: usize,
     ) {
         self.sound_enabled = sounds;
         self.sound_volume = sound_volume;
@@ -1270,8 +1221,6 @@ impl State {
         self.haptics_strength = haptics_strength;
         self.download_limit_kbps = crate::app::installs::clamp_download_limit(download_limit_kbps);
         self.home_auto_open = home_auto_open;
-        self.osk_default = osk_default;
-        self.osk_override_count = osk_override_count;
     }
 
     pub fn settings_menu_open(&self) -> bool {
@@ -1316,7 +1265,6 @@ impl State {
         match row {
             SETTINGS_AUTO_OPEN => AUTO_OPEN_MODES.len(),
             SETTINGS_DOWNLOAD => DOWNLOAD_LIMIT_OPTIONS_KBPS.len(),
-            SETTINGS_TEXT_INPUT => OSK_DELIVERY_MODES.len(),
             _ => 0,
         }
     }
@@ -1331,10 +1279,6 @@ impl State {
                 .get(index)
                 .map(|kbps| download_limit_label(*kbps))
                 .unwrap_or_default(),
-            SETTINGS_TEXT_INPUT => OSK_DELIVERY_MODES
-                .get(index)
-                .map(|mode| mode.label().to_string())
-                .unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -1347,9 +1291,6 @@ impl State {
             SETTINGS_DOWNLOAD => DOWNLOAD_LIMIT_OPTIONS_KBPS
                 .get(index)
                 .is_some_and(|kbps| *kbps == self.download_limit_kbps),
-            SETTINGS_TEXT_INPUT => OSK_DELIVERY_MODES
-                .get(index)
-                .is_some_and(|mode| *mode == self.osk_default),
             _ => false,
         }
     }
@@ -1363,10 +1304,6 @@ impl State {
             SETTINGS_DOWNLOAD => DOWNLOAD_LIMIT_OPTIONS_KBPS
                 .iter()
                 .position(|kbps| *kbps == self.download_limit_kbps)
-                .unwrap_or(0),
-            SETTINGS_TEXT_INPUT => OSK_DELIVERY_MODES
-                .iter()
-                .position(|mode| *mode == self.osk_default)
                 .unwrap_or(0),
             _ => 0,
         }
@@ -1383,10 +1320,6 @@ impl State {
                 .get(highlight)
                 .copied()
                 .map(HomeSettingChoice::DownloadLimit),
-            SETTINGS_TEXT_INPUT => OSK_DELIVERY_MODES
-                .get(highlight)
-                .copied()
-                .map(HomeSettingChoice::InputDelivery),
             _ => None,
         }
     }
@@ -2374,7 +2307,6 @@ fn settings_layout(state: &State) -> Vec<SettingsLayoutItem> {
         match i {
             SETTINGS_AUTO_OPEN => items.push(SettingsLayoutItem::Section("Home")),
             SETTINGS_SOUNDS => items.push(SettingsLayoutItem::Section("Feedback")),
-            SETTINGS_TEXT_INPUT => items.push(SettingsLayoutItem::Section("Text input")),
             SETTINGS_DOWNLOAD => {
                 items.push(SettingsLayoutItem::Gap);
                 items.push(SettingsLayoutItem::Section("App installs"));
@@ -2400,7 +2332,7 @@ fn settings_row_h(row: usize) -> f32 {
         SETTINGS_AUTO_OPEN => 40.0,
         SETTINGS_SOUNDS | SETTINGS_HAPTICS => 42.0,
         SETTINGS_VOLUME | SETTINGS_STRENGTH => 57.5,
-        SETTINGS_DOWNLOAD | SETTINGS_TEXT_INPUT => 59.5,
+        SETTINGS_DOWNLOAD => 59.5,
         _ => 42.0,
     }
 }
@@ -2500,20 +2432,6 @@ fn settings_view<'a>(state: &'a State, stage_w: f32, fade: f32) -> Element<'a, H
                     SETTINGS_DOWNLOAD => settings_selector_row(
                         SETTINGS_ROWS[i],
                         Some("Applies to apps installed outside the Store".to_string()),
-                        &state.settings_value(i),
-                        focused,
-                        fade,
-                    ),
-                    SETTINGS_TEXT_INPUT => settings_selector_row(
-                        SETTINGS_ROWS[i],
-                        Some("System keyboard delivery; R3 flips per game".to_string()),
-                        &state.settings_value(i),
-                        focused,
-                        fade,
-                    ),
-                    SETTINGS_INPUT_OVERRIDES => settings_selector_row(
-                        SETTINGS_ROWS[i],
-                        Some("Confirm clears every per-game choice".to_string()),
                         &state.settings_value(i),
                         focused,
                         fade,
@@ -3005,13 +2923,11 @@ fn dictation_step_status(
 }
 
 /// Tile-level dim: Launcher follows its toggle; Browser and Dictation dim
-/// while their DLC is not installed (same uninstalled treatment for both);
-/// Keyboard is always available.
+/// while their DLC is not installed (same uninstalled treatment for both).
 fn tile_dimmed(state: &State, tile: HomeTile) -> bool {
     match tile {
         HomeTile::Launcher => !state.launcher_enabled,
         HomeTile::Browser => !state.engine_ready,
-        HomeTile::Keyboard => false,
         HomeTile::Dictation => !state.speech_ready(),
     }
 }
@@ -3416,7 +3332,6 @@ fn tile_copy(tile: HomeTile) -> (&'static str, &'static str) {
     match tile {
         HomeTile::Launcher => (svg_icon::GAME_SVG, "Launcher"),
         HomeTile::Browser => (svg_icon::GLOBE_SVG, "Browser"),
-        HomeTile::Keyboard => (svg_icon::KEYBOARD_SVG, "Keyboard"),
         HomeTile::Dictation => (svg_icon::MIC_SVG, "Dictation"),
     }
 }
@@ -3539,14 +3454,10 @@ mod tests {
         assert!(state.move_x(1).moved());
         assert_eq!(state.selected_tile(), HomeTile::Browser);
         assert!(state.move_x(1).moved());
-        assert_eq!(state.selected_tile(), HomeTile::Keyboard);
-        assert!(state.move_x(1).moved());
         assert_eq!(state.selected_tile(), HomeTile::Dictation);
         // Right at the last tile is rejected, not wrapped.
         assert!(!state.move_x(1).moved());
         assert_eq!(state.selected_tile(), HomeTile::Dictation);
-        assert!(state.move_x(-1).moved());
-        assert_eq!(state.selected_tile(), HomeTile::Keyboard);
         assert!(state.move_x(-1).moved());
         assert_eq!(state.selected_tile(), HomeTile::Browser);
         assert!(state.move_x(-1).moved());
@@ -3652,7 +3563,6 @@ mod tests {
         state.on_open(false, true);
         assert!(!state.tile_enabled(HomeTile::Launcher));
         assert!(state.tile_enabled(HomeTile::Browser));
-        assert!(state.tile_enabled(HomeTile::Keyboard));
         assert!(state.tile_enabled(HomeTile::Dictation));
     }
 
@@ -3683,20 +3593,18 @@ mod tests {
     #[test]
     fn uninstalled_tiles_dim_like_browser() {
         // Browser and Dictation share the uninstalled treatment: dimmed tile
-        // + download badge + Install-first menu. Keyboard is always live.
+        // + download badge + Install-first menu.
         let mut state = State {
             engine_ready: false,
             ..State::default()
         };
         assert!(tile_dimmed(&state, HomeTile::Browser));
         assert!(tile_dimmed(&state, HomeTile::Dictation));
-        assert!(!tile_dimmed(&state, HomeTile::Keyboard));
         state.engine_ready = true;
         state.speech_runtime_ready = true;
         state.speech_model_ready = true;
         assert!(!tile_dimmed(&state, HomeTile::Browser));
         assert!(!tile_dimmed(&state, HomeTile::Dictation));
-        assert!(!tile_dimmed(&state, HomeTile::Keyboard));
         // Half-installed speech still reads as uninstalled.
         state.speech_model_ready = false;
         assert!(tile_dimmed(&state, HomeTile::Dictation));
@@ -3841,30 +3749,7 @@ mod tests {
     #[test]
     fn settings_rows_move_and_report_values() {
         let mut state = State::default();
-        state.set_settings(
-            true,
-            70,
-            false,
-            40,
-            5 * 1024,
-            HomeAutoOpen::Bluetooth,
-            OskDelivery::Buffered,
-            3,
-        );
-        assert_eq!(state.settings_value(SETTINGS_TEXT_INPUT), "Buffered");
-        assert_eq!(state.settings_value(SETTINGS_INPUT_OVERRIDES), "3 apps");
-        state.set_settings(
-            true,
-            70,
-            false,
-            40,
-            5 * 1024,
-            HomeAutoOpen::Bluetooth,
-            OskDelivery::Immediate,
-            0,
-        );
-        assert_eq!(state.settings_value(SETTINGS_TEXT_INPUT), "Immediate");
-        assert_eq!(state.settings_value(SETTINGS_INPUT_OVERRIDES), "None");
+        state.set_settings(true, 70, false, 40, 5 * 1024, HomeAutoOpen::Bluetooth);
         assert_eq!(
             state.settings_value(SETTINGS_AUTO_OPEN),
             "When a Bluetooth controller connects"
@@ -3906,25 +3791,16 @@ mod tests {
         assert!(!state.settings_visible(SETTINGS_DOWNLOAD));
         assert!(state.settings_visible(SETTINGS_STRENGTH));
         state.settings_focus = SETTINGS_STRENGTH;
-        // Download cap is hidden but Text input follows it (Dictation
-        // installs from its tile menu, not from settings): land there.
-        assert!(state.settings_move(1).moved());
-        assert_eq!(state.settings_focus, SETTINGS_TEXT_INPUT);
+        // Download cap is hidden and nothing follows it: moving down from
+        // the last visible row is rejected, not wrapped.
+        assert!(!state.settings_move(1).moved());
+        assert_eq!(state.settings_focus, SETTINGS_STRENGTH);
     }
 
     #[test]
     fn settings_dropdowns_track_options_and_commit_choices() {
         let mut state = State::default();
-        state.set_settings(
-            true,
-            70,
-            true,
-            40,
-            2 * 1024,
-            HomeAutoOpen::Bluetooth,
-            OskDelivery::Buffered,
-            0,
-        );
+        state.set_settings(true, 70, true, 40, 2 * 1024, HomeAutoOpen::Bluetooth);
         assert_eq!(State::settings_option_count(SETTINGS_AUTO_OPEN), 3);
         assert_eq!(State::settings_option_count(SETTINGS_DOWNLOAD), 4);
 
@@ -3951,30 +3827,12 @@ mod tests {
             Some(HomeSettingChoice::DownloadLimit(0))
         );
         state.close_settings_menu();
-
-        assert_eq!(State::settings_option_count(SETTINGS_TEXT_INPUT), 2);
-        assert!(state.open_settings_menu(SETTINGS_TEXT_INPUT));
-        assert_eq!(state.settings_menu_highlight(), Some(0));
-        assert!(state.settings_menu_move(1).moved());
-        assert_eq!(
-            state.settings_menu_choice(),
-            Some(HomeSettingChoice::InputDelivery(OskDelivery::Immediate))
-        );
     }
 
     #[test]
     fn settings_dropdown_overlay_never_reflows_rows() {
         let mut state = State::default();
-        state.set_settings(
-            true,
-            70,
-            true,
-            40,
-            2 * 1024,
-            HomeAutoOpen::Bluetooth,
-            OskDelivery::Buffered,
-            0,
-        );
+        state.set_settings(true, 70, true, 40, 2 * 1024, HomeAutoOpen::Bluetooth);
         let (closed, card_h) = settings_row_geometry(&state);
         assert!(state.open_settings_menu(SETTINGS_AUTO_OPEN));
         let (open, open_card_h) = settings_row_geometry(&state);
@@ -3985,16 +3843,7 @@ mod tests {
     #[test]
     fn settings_dropdown_flips_above_at_the_card_bottom() {
         let mut state = State::default();
-        state.set_settings(
-            true,
-            70,
-            true,
-            40,
-            2 * 1024,
-            HomeAutoOpen::Bluetooth,
-            OskDelivery::Buffered,
-            0,
-        );
+        state.set_settings(true, 70, true, 40, 2 * 1024, HomeAutoOpen::Bluetooth);
         let (tops, card_h) = settings_row_geometry(&state);
 
         state.settings_menu = Some((SETTINGS_AUTO_OPEN, 0));
@@ -4013,11 +3862,7 @@ mod tests {
             "bottom selector flips above its row"
         );
 
-        for (row, count) in [
-            (SETTINGS_AUTO_OPEN, 3),
-            (SETTINGS_DOWNLOAD, 4),
-            (SETTINGS_TEXT_INPUT, 2),
-        ] {
+        for (row, count) in [(SETTINGS_AUTO_OPEN, 3), (SETTINGS_DOWNLOAD, 4)] {
             let y = settings_menu_overlay_y(&state, row, card_h);
             assert!(y >= SETTINGS_CARD_PAD);
             assert!(y + settings_menu_panel_h(count) <= card_h - SETTINGS_CARD_PAD + 0.01);

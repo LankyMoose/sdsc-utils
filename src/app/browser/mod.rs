@@ -6,7 +6,6 @@
 //! See `notes/agent/browser.md` for the engine/cursor contract.
 
 use crate::browser::engine::EngineHandle;
-use crate::domain::osk::OskDelivery;
 use crate::domain::pad::{NavAction, NavStepper, PadAction, PadButton, PadButtonAction, PadId};
 #[cfg(debug_assertions)]
 use crate::platform::app_log;
@@ -142,58 +141,9 @@ impl crate::app::actions::HostedApp for BrowserHostedActions {
     }
 }
 
-/// Spoken form of a URL host for STT hotwords: uppercase registrable host
-/// with dots expanded (`https://www.google.com/search?q=x` → `GOOGLE DOT
-/// COM`). Only http(s) hosts qualify; anything else yields no hotword.
-pub(crate) fn spoken_host_hotword(url: &str) -> Option<String> {
-    let url = url.trim();
-    let (scheme, rest) = url.split_once("://")?;
-    if scheme != "http" && scheme != "https" {
-        return None;
-    }
-    if rest.starts_with('[') {
-        return None; // IPv6 literal: not worth biasing.
-    }
-    let mut host = rest.split(['/', '?', '#']).next()?;
-    host = host.split('@').next_back().unwrap_or(host);
-    host = host.split(':').next().unwrap_or(host);
-    host = host.strip_prefix("www.").unwrap_or(host);
-    if host.is_empty() || !host.contains('.') {
-        return None;
-    }
-    Some(
-        host.to_uppercase()
-            .split('.')
-            .collect::<Vec<_>>()
-            .join(" DOT "),
-    )
-}
-
-/// Hotword phrases from session history, newest first, deduped. Feeds the
-/// sherpa contextual-biasing path so dictating a visited site resolves to
-/// the visited host instead of a similar-sounding common phrase.
-pub(crate) fn history_hotwords(
-    entries: &[crate::browser::HistoryEntry],
-    limit: usize,
-) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for entry in entries {
-        let Some(hotword) = spoken_host_hotword(&entry.url) else {
-            continue;
-        };
-        if !seen.insert(hotword.clone()) {
-            continue;
-        }
-        out.push(hotword);
-        if out.len() >= limit {
-            break;
-        }
-    }
-    out
-}
-
-/// Data-input text session for Browser page content.
+/// Data-input text session for Browser page content. Dictation-only host:
+/// a committed candidate is inserted into the focused CEF field (bulk text
+/// through the IME path, a single character through the key path).
 pub(crate) struct BrowserPageDataInputSession;
 
 impl crate::app::data_input::DataInputSession for BrowserPageDataInputSession {
@@ -201,7 +151,11 @@ impl crate::app::data_input::DataInputSession for BrowserPageDataInputSession {
         crate::ui::data_input::LABEL_BROWSER_PAGE
     }
 
-    fn insert_text(&mut self, app: &mut super::App, text: &str) -> iced::Task<super::Message> {
+    fn context(&self) -> crate::app::data_input::DataInputContext {
+        crate::app::data_input::DataInputContext::plain()
+    }
+
+    fn commit_candidate(&mut self, app: &mut super::App, text: &str) -> iced::Task<super::Message> {
         if text.chars().nth(1).is_some() {
             app.browser_text_insert_bulk(text);
         } else {
@@ -210,81 +164,8 @@ impl crate::app::data_input::DataInputSession for BrowserPageDataInputSession {
         iced::Task::none()
     }
 
-    fn backspace(&mut self, app: &mut super::App) -> iced::Task<super::Message> {
-        app.browser_text_backspace();
-        iced::Task::none()
-    }
-
-    fn enter(&mut self, app: &mut super::App) -> iced::Task<super::Message> {
-        app.browser_text_enter();
-        iced::Task::none()
-    }
-
-    /// Browser page input stays live (immediate): keys apply straight to CEF.
-    fn delivery(&self) -> OskDelivery {
-        OskDelivery::Immediate
-    }
-}
-
-/// Data-input text session for the Browser URL well.
-pub(crate) struct BrowserUrlDataInputSession {
-    hotwords: Vec<String>,
-}
-
-impl BrowserUrlDataInputSession {
-    pub(crate) fn with_history(session: &crate::browser::BrowserSession) -> Self {
-        Self {
-            hotwords: history_hotwords(session.nav_entries(), 20),
-        }
-    }
-}
-
-impl crate::app::data_input::DataInputSession for BrowserUrlDataInputSession {
-    fn label(&self) -> &'static str {
-        crate::ui::data_input::LABEL_BROWSER_URL
-    }
-
-    fn context(&self) -> crate::app::data_input::DataInputContext {
-        crate::app::data_input::DataInputContext {
-            kind: crate::app::data_input::DataInputKind::Url,
-            hotwords: self.hotwords.clone(),
-        }
-    }
-
-    fn insert_text(&mut self, app: &mut super::App, text: &str) -> iced::Task<super::Message> {
-        let caret = app.data_input.state.keyboard.caret;
-        app.browser.panel.url_edit_insert(text, caret);
+    fn on_close(&mut self, app: &mut super::App, _reason: &str) -> iced::Task<super::Message> {
         app.invalidate_browser_window()
-    }
-
-    fn backspace(&mut self, app: &mut super::App) -> iced::Task<super::Message> {
-        let caret = app.data_input.state.keyboard.caret;
-        app.browser.panel.url_edit_backspace(caret);
-        app.invalidate_browser_window()
-    }
-
-    fn enter(&mut self, app: &mut super::App) -> iced::Task<super::Message> {
-        app.commit_browser_url_edit()
-    }
-
-    /// The URL well stays live (immediate): edits apply to the draft well.
-    fn delivery(&self) -> OskDelivery {
-        OskDelivery::Immediate
-    }
-
-    fn on_close(&mut self, app: &mut super::App, reason: &str) -> iced::Task<super::Message> {
-        if !matches!(reason, "keyboard" | "ime") {
-            app.browser.panel.cancel_url_edit();
-        }
-        app.invalidate_browser_window()
-    }
-
-    fn keyboard_close_reason(&self, app: &super::App, escape: bool) -> &'static str {
-        if escape && app.browser.panel.url_editing {
-            "url_cancel"
-        } else {
-            "keyboard"
-        }
     }
 }
 
@@ -1374,79 +1255,5 @@ mod tests {
         assert!(spec.action_enabled("back"));
         assert!(!spec.action_enabled("forward"));
         assert_eq!(spec.text_session, crate::hosted::TextSessionState::Active);
-    }
-
-    #[test]
-    fn spoken_host_hotword_shapes_urls() {
-        assert_eq!(
-            spoken_host_hotword("https://www.google.com/search?q=x"),
-            Some("GOOGLE DOT COM".to_string())
-        );
-        assert_eq!(
-            spoken_host_hotword("http://maps.google.co.uk/dir"),
-            Some("MAPS DOT GOOGLE DOT CO DOT UK".to_string())
-        );
-        // Ports, userinfo, and paths are stripped.
-        assert_eq!(
-            spoken_host_hotword("https://user@store.example.com:8443/a?b#c"),
-            Some("STORE DOT EXAMPLE DOT COM".to_string())
-        );
-        // Non-web schemes, bare hosts, and IP literals get no hotword.
-        assert_eq!(spoken_host_hotword("steam://rungameid/1"), None);
-        assert_eq!(spoken_host_hotword("about:blank"), None);
-        assert_eq!(spoken_host_hotword("https://localhost/"), None);
-        assert_eq!(spoken_host_hotword("https://[::1]/"), None);
-        assert_eq!(spoken_host_hotword("not a url"), None);
-    }
-
-    #[test]
-    fn history_hotwords_dedupe_newest_first() {
-        use crate::browser::HistoryEntry;
-        let entries = vec![
-            HistoryEntry {
-                url: "https://a.example.com/1".to_string(),
-                title: None,
-            },
-            HistoryEntry {
-                url: "https://b.example.com/2".to_string(),
-                title: None,
-            },
-            // Duplicate host keeps the newest position.
-            HistoryEntry {
-                url: "https://a.example.com/3".to_string(),
-                title: None,
-            },
-            HistoryEntry {
-                url: "steam://rungameid/1".to_string(),
-                title: None,
-            },
-        ];
-        assert_eq!(
-            history_hotwords(&entries, 10),
-            vec![
-                "A DOT EXAMPLE DOT COM".to_string(),
-                "B DOT EXAMPLE DOT COM".to_string()
-            ]
-        );
-        assert_eq!(
-            history_hotwords(&entries, 1),
-            vec!["A DOT EXAMPLE DOT COM".to_string()]
-        );
-    }
-
-    #[test]
-    fn url_session_carries_history_context() {
-        use crate::browser::HistoryEntry;
-        let entries = vec![HistoryEntry {
-            url: "https://a.example.com/".to_string(),
-            title: None,
-        }];
-        // HistoryEntry round-trips through the session constructor path.
-        let session = BrowserUrlDataInputSession {
-            hotwords: history_hotwords(&entries, 20),
-        };
-        let context = crate::app::data_input::DataInputSession::context(&session);
-        assert_eq!(context.kind, crate::app::data_input::DataInputKind::Url);
-        assert_eq!(context.hotwords, vec!["A DOT EXAMPLE DOT COM".to_string()]);
     }
 }

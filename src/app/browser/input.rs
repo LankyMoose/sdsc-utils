@@ -271,40 +271,6 @@ impl App {
         engine.send(EngineCommand::ImeFinishComposition { tab });
     }
 
-    /// Browser text-session client: backspace in the focused page field.
-    pub(crate) fn browser_text_backspace(&mut self) {
-        if let Some(events) =
-            crate::browser::keys::synthetic_named("Backspace", iced::keyboard::Modifiers::empty())
-        {
-            for raw in events {
-                let _ = self.on_browser_key(raw);
-            }
-        }
-    }
-
-    /// Browser text-session client: Enter in the focused page field.
-    pub(crate) fn browser_text_enter(&mut self) {
-        if let Some(events) =
-            crate::browser::keys::synthetic_named("Enter", iced::keyboard::Modifiers::empty())
-        {
-            for raw in events {
-                let _ = self.on_browser_key(raw);
-            }
-        }
-    }
-
-    /// Browser text-session client: move the page-field caret without
-    /// changing text (mirrors the overlay `<` `>` keys).
-    pub(crate) fn browser_text_caret(&mut self, name: &str) {
-        if let Some(events) =
-            crate::browser::keys::synthetic_named(name, iced::keyboard::Modifiers::empty())
-        {
-            for raw in events {
-                let _ = self.on_browser_key(raw);
-            }
-        }
-    }
-
     /// Shared page-pointer move path for hardware and replay injection.
     pub(super) fn inject_browser_move(&mut self, x: f32, y: f32) {
         let (x, y) = self.clamp_page_mouse(x, y);
@@ -823,13 +789,15 @@ impl App {
     }
 
     /// Open the URL editor (Triangle). If already editing, commit instead.
+    /// URL dictation is dropped: the well opens for physical-keyboard
+    /// editing only, with no data-input session. Commit/cancel paths below
+    /// stay live for the hardware key handler.
     pub(crate) fn on_browser_url_edit(&mut self) -> Task<Message> {
         if self.browser.panel.url_editing {
             return self.commit_browser_url_edit();
         }
         self.browser.panel.start_url_edit();
-        let session = BrowserUrlDataInputSession::with_history(&self.browser.panel.session);
-        self.request_data_input(Box::new(session), None)
+        self.invalidate_browser_window()
     }
 
     /// Commit the URL draft through the same navigate funnel as page links.

@@ -40,70 +40,6 @@ use iced::widget::operation;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// Data-input text session for Launcher manual-add fields.
-pub(crate) struct LauncherManualDataInputSession {
-    field: launcher_view::ManualField,
-}
-
-impl LauncherManualDataInputSession {
-    pub(crate) fn new(field: launcher_view::ManualField) -> Self {
-        Self { field }
-    }
-}
-
-impl crate::app::data_input::DataInputSession for LauncherManualDataInputSession {
-    fn label(&self) -> &'static str {
-        match self.field {
-            launcher_view::ManualField::Title => crate::ui::data_input::LABEL_LAUNCHER_MANUAL_TITLE,
-            launcher_view::ManualField::Args => crate::ui::data_input::LABEL_LAUNCHER_MANUAL_ARGS,
-        }
-    }
-
-    fn insert_text(&mut self, app: &mut App, text: &str) -> Task<Message> {
-        // Insert at the overlay caret so `<` `>` edits land in order.
-        let caret = app.data_input.state.keyboard.caret;
-        if let Some(draft) = app.launcher_state.manual_add.as_mut() {
-            let target = match self.field {
-                launcher_view::ManualField::Title => &mut draft.title,
-                launcher_view::ManualField::Args => &mut draft.args,
-            };
-            let at = target
-                .char_indices()
-                .nth(caret)
-                .map(|(i, _)| i)
-                .unwrap_or(target.len());
-            target.insert_str(at, text);
-        }
-        Task::none()
-    }
-
-    fn backspace(&mut self, app: &mut App) -> Task<Message> {
-        let caret = app.data_input.state.keyboard.caret;
-        if caret == 0 {
-            return Task::none();
-        }
-        if let Some(draft) = app.launcher_state.manual_add.as_mut() {
-            let target = match self.field {
-                launcher_view::ManualField::Title => &mut draft.title,
-                launcher_view::ManualField::Args => &mut draft.args,
-            };
-            let at = target
-                .char_indices()
-                .nth(caret)
-                .map(|(i, _)| i)
-                .unwrap_or(target.len());
-            if let Some(start) = target[..at].char_indices().last().map(|(i, _)| i) {
-                target.drain(start..at);
-            }
-        }
-        Task::none()
-    }
-
-    fn enter(&mut self, app: &mut App) -> Task<Message> {
-        app.confirm_manual_add()
-    }
-}
-
 /// Map source-side tap actions to the Launcher's semantic nav actions.
 fn launcher_tap_action(actions: &[PadAction]) -> Option<(PadId, NavAction)> {
     actions.iter().find_map(|action| {
@@ -765,9 +701,12 @@ impl App {
         }
     }
 
-    /// Manual-shortcut form pad actions: Up/Down move Title/Arguments focus,
-    /// Cross opens system data input for that field, Circle cancels. Saving is
-    /// R2/Enter (or the Save button), never Cross.
+    /// Manual-shortcut form pad actions: Up/Down move Title/Arguments focus.
+    /// Cross on a field is reserved for a future input method: manual-add
+    /// fields are physical-keyboard-only (the modal text inputs still take
+    /// hardware keys through `ManualAddTitle`/`ManualAddArgs`), so pad
+    /// Confirm is a no-op here. Circle closes. Saving is R2/Enter (or the
+    /// Save button), never Cross.
     pub(crate) fn on_manual_add_pad_action(&mut self, action: NavAction) -> Task<Message> {
         match action {
             NavAction::Up | NavAction::Down => {
@@ -778,22 +717,12 @@ impl App {
                 Task::none()
             }
             NavAction::Confirm => {
-                let field = self
-                    .launcher_state
-                    .manual_add
-                    .as_ref()
-                    .map(|draft| draft.focus);
-                if let Some(field) = field {
-                    self.apply_action_outcome(ActionOutcome::Accepted {
-                        cue: NavCue::Action,
-                    });
-                    self.request_data_input(
-                        Box::new(LauncherManualDataInputSession::new(field)),
-                        None,
-                    )
-                } else {
-                    Task::none()
-                }
+                // Reserved: no system data input on main. Keep the cue so the
+                // press still reads as accepted.
+                self.apply_action_outcome(ActionOutcome::Accepted {
+                    cue: NavCue::Action,
+                });
+                Task::none()
             }
             NavAction::Cancel => self.on_launcher_message(LauncherMessage::Close),
             _ => Task::none(),
@@ -1422,10 +1351,8 @@ impl App {
         }
         let mut owner = self.shell_pad_owner();
         // Universal overlay above the desktop: no shell screen is visible, but
-        // taps must still reach the overlay instead of being cleared. The
-        // shell spike keeps the shell visible with the input layer on top,
-        // so it must also win over Home while the session is live.
-        if self.data_input.state.open && (!self.home_visible || self.universal_in_shell_session()) {
+        // taps must still reach the overlay instead of being cleared.
+        if self.data_input.state.open && !self.home_visible {
             owner = PadInputOwner::DataInput;
         }
         crate::platform::trace::event(crate::platform::trace::Lane::Input, "pad.route")
@@ -1444,9 +1371,8 @@ impl App {
         let readings = edge.readings;
 
         // Home is modal: while open it owns the pad; the app underneath keeps
-        // its last frame but gets no nav. The shell spike suspends that rule
-        // while universal input owns the in-shell layer.
-        if self.home_visible && !self.universal_in_shell_session() {
+        // its last frame but gets no nav.
+        if self.home_visible {
             return self.on_home_pad(&readings, tap_actions);
         }
         // Home may have just closed on a face press. Swallow pad input
@@ -1469,7 +1395,7 @@ impl App {
                 crate::controller::hid::diag::diag_info(
                     "ui-diag: PS dismisses screen over data input",
                 );
-                if self.data_input.entry_preset.is_some() {
+                if self.data_input.universal {
                     // Universal suspends with its draft intact; the next PS
                     // resumes the session verbatim. Field hosts already hold
                     // committed text, so plain close is lossless there.
@@ -2428,53 +2354,6 @@ impl App {
         };
         let ms = catalog_ms.max(steam_ms);
         (ms > 0).then_some(ms)
-    }
-
-    /// Refresh the data-input predictor's game-word overlay from the catalog, most
-    /// recently played first. Called when data input opens so completions track
-    /// library scans, catalog edits, and launches without extra hooks.
-    /// Purely local library titles; no telemetry.
-    /// Installed + remembered game titles, most recently played first.
-    /// Feeds both the predictor overlay and STT hotwords.
-    pub(crate) fn game_titles_by_recency(&self) -> Vec<String> {
-        let steam_by_id = &self.steam_by_id;
-        let games = &self.games;
-        let mut titled: Vec<(u64, String)> = games
-            .entries
-            .iter()
-            .map(|entry| {
-                let title = match entry {
-                    crate::games::GameEntry::Steam { appid } => steam_by_id
-                        .get(appid)
-                        .map(|g| g.name.clone())
-                        .or_else(|| games.steam_display_name(*appid).map(str::to_string))
-                        .unwrap_or_else(|| format!("Steam {appid}")),
-                    crate::games::GameEntry::Manual { title, .. } => title.clone(),
-                };
-                let catalog_ms = games.last_played(entry).unwrap_or(0);
-                let steam_ms = match entry {
-                    crate::games::GameEntry::Steam { appid } => steam_by_id
-                        .get(appid)
-                        .and_then(|g| g.last_played_unix)
-                        .map(|secs| secs.saturating_mul(1000))
-                        .unwrap_or(0),
-                    crate::games::GameEntry::Manual { .. } => 0,
-                };
-                (catalog_ms.max(steam_ms), title)
-            })
-            .collect();
-        // Stable sort: played entries by recency, unplayed keep catalog order.
-        titled.sort_by_key(|t| std::cmp::Reverse(t.0));
-        titled.into_iter().map(|(_, title)| title).collect()
-    }
-
-    pub(crate) fn refresh_predict_overlay(&mut self) {
-        let titles = self.game_titles_by_recency();
-        let words = crate::predict::game_words(
-            titles.iter().map(String::as_str),
-            crate::predict::OVERLAY_WORD_LIMIT,
-        );
-        self.data_input.predictor.set_overlay(words);
     }
 
     pub(crate) fn display_catalog(&self) -> Vec<crate::games::GameEntry> {

@@ -724,11 +724,9 @@ impl App {
             .emit();
         if text_field {
             // Cross on a page text field is the only data-input opener. The click
-            // above focuses the field; the system keyboard now owns the pad.
-            return self.request_data_input(
-                Box::new(crate::app::browser::BrowserPageDataInputSession),
-                None,
-            );
+            // above focuses the field; dictation now owns the pad.
+            return self
+                .request_data_input(Box::new(crate::app::browser::BrowserPageDataInputSession));
         }
         Task::none()
     }
@@ -1255,11 +1253,10 @@ impl App {
                 if is_active && !editable {
                     // The page text session ended: close the system keyboard. A
                     // focus/autofocus event never opens it (Cross is the only
-                    // opener). Universal (direct-preset) sessions have no page
-                    // host — a background page losing focus must not dismiss
-                    // them.
+                    // opener). Universal sessions have no page host — a
+                    // background page losing focus must not dismiss them.
                     if self.data_input.state.open
-                        && self.data_input.state.entry_preset.is_none()
+                        && !self.data_input.universal
                         && !self.browser.panel.url_editing
                         && !self.launcher_modal_owns_text_input()
                     {
